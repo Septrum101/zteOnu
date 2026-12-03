@@ -44,8 +44,6 @@ func (f *Factory) reqFactoryMode() error {
 }
 
 func (f *Factory) sendSq() (uint8, error) {
-	var version uint8
-
 	r := time.Now().Second()
 	f.clientRand = r
 	resp, err := f.cli.R().SetBody(fmt.Sprintf("SendSq.gch?rand=%d\r\n", r)).Post("webFac")
@@ -61,67 +59,59 @@ func (f *Factory) sendSq() (uint8, error) {
 
 	// V3: re_rand=N&M&<mac> (2024-2026 firmware)
 	if strings.Contains(bodyStr, "re_rand=") {
-		version = f.parseReRandResponse(body)
-		return version, nil
+		return f.parseReRandResponse(body)
 	}
 
 	// V2: newrand=N (2022 firmware)
 	if strings.Contains(bodyStr, "newrand") {
-		version = VersionV2
 		newRand, _ := strconv.Atoi(strings.ReplaceAll(bodyStr, "newrand=", ""))
-		f.serverRand = newRand
-		f.key = getKeyPool(version, r, newRand)
-		return version, nil
+		if f.key, err = getKeyPool(VersionV2, r, newRand); err != nil {
+			return 0, err
+		}
+		return VersionV2, nil
 	}
 
 	// V1: empty response (legacy firmware)
 	if len(bodyStr) == 0 {
-		version = VersionV1
-		f.key = getKeyPool(version, r, 0)
-		return version, nil
+		if f.key, err = getKeyPool(VersionV1, r, 0); err != nil {
+			return 0, err
+		}
+		return VersionV1, nil
 	}
 
 	return 0, fmt.Errorf("unknown response format: %s", bodyStr)
 }
 
-// parseReRandResponse handles re_rand=N&M&<mac> format for V3 (2024-2026) protocol.
-// Parses the server rand and MAC from the response, derives the session key.
-func (f *Factory) parseReRandResponse(body []byte) uint8 {
-	prefix := []byte("re_rand=")
-	if !bytes.HasPrefix(body, prefix) {
-		return VersionV3 // Fallback; shouldn't reach here
+// parseReRandResponse handles the re_rand=N&M&<mac> reply of the V3
+// (2024-2026) protocol: N is the server rand, M is not used and the six bytes
+// after the second "&" are the device MAC. It derives the session key. The
+// reply comes from the device, so a reply that does not fit or carries a rand
+// out of range is an error; the flow must not go on without a key.
+func (f *Factory) parseReRandResponse(body []byte) (uint8, error) {
+	malformed := fmt.Errorf("malformed re_rand response: %q", body)
+	rest, ok := bytes.CutPrefix(body, []byte("re_rand="))
+	if !ok {
+		return 0, malformed
 	}
-
-	// Find the two & delimiters: re_rand=N&M&<mac>
-	rest := body[len(prefix):]
-	idx1 := bytes.IndexByte(rest, '&')
-	if idx1 < 0 {
-		return VersionV3
+	randStr, rest, ok := bytes.Cut(rest, []byte("&"))
+	if !ok {
+		return 0, malformed
 	}
-	idx2 := bytes.IndexByte(rest[idx1+1:], '&')
-	if idx2 < 0 {
-		return VersionV3
+	_, mac, ok := bytes.Cut(rest, []byte("&"))
+	if !ok {
+		return 0, malformed
 	}
-	idx2 += idx1 + 1
-
-	// Parse server rand (first number after re_rand=)
-	serverRandStr := string(rest[:idx1])
-	serverRand, err := strconv.Atoi(serverRandStr)
+	serverRand, err := strconv.Atoi(string(randStr))
+	if err != nil || len(mac) < 6 {
+		return 0, malformed
+	}
+	key, err := getKeyPool(VersionV3, f.clientRand, serverRand)
 	if err != nil {
-		return VersionV3
+		return 0, err
 	}
-
-	// Extract MAC bytes after second &
-	macStart := idx2 + 1
-	if len(rest) < macStart+6 {
-		return VersionV3
-	}
-
-	f.serverRand = serverRand
-	copy(f.serverMac[:], rest[macStart:macStart+6])
-	f.key = getKeyPool(VersionV3, f.clientRand, serverRand)
-
-	return VersionV3
+	copy(f.serverMac[:], mac[:6])
+	f.key = key
+	return VersionV3, nil
 }
 
 func (f *Factory) checkLoginAuth() error {

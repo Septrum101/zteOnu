@@ -59,45 +59,39 @@ const (
 )
 
 // getKeyPool derives the session AES key from the sendSq parameters: r is the
-// client rand (second sent in SendSq, 0-59), newR is the device's response (newrand for V2,
-// re_rand for V3, 0-59). The index is derived from the XOR of ((0x1000193*r)&0x3F) and newR,
-// then mod 60 for multi-pool protocols. Every key-pool byte is XORed with 0xA5.
-// Panics if r or newR is out of valid range (0-59).
-func getKeyPool(version uint8, r int, newR int) []byte {
+// second used as the rand, newR the device's "newrand" (V2) or "re_rand" (V3)
+// replay. V1 indexes its pool with r itself; V2 and V3 index theirs by
+// ((0x1000193*r)&0x3F ^ newR) % 60. Every key-pool byte is xored with 0xA5.
+// newR comes from the device, so a rand outside 0-59, or a second that runs
+// past the pool, is an error instead of a bad key or a panic.
+func getKeyPool(version uint8, r int, newR int) ([]byte, error) {
 	var keyPool []byte
-	var idx int
-
 	switch version {
 	case VersionV1:
-		if r < 0 || r >= 96 {
-			panic(fmt.Sprintf("V1 rand out of range: %d (must be 0-95)", r))
-		}
-		idx = r
-		keyPool = AesKeyPool[idx : idx+24]
+		keyPool = AesKeyPool
 	case VersionV2:
-		if r < 0 || r >= 60 || newR < 0 || newR >= 60 {
-			panic(fmt.Sprintf("V2 rands out of range: r=%d, newR=%d (must be 0-59)", r, newR))
-		}
-		idx = ((0x1000193*r)&0x3F ^ newR) % 60
-		keyPool = AesKeyPoolNew[idx : idx+24]
+		keyPool = AesKeyPoolNew
 	case VersionV3:
-		if r < 0 || r >= 60 || newR < 0 || newR >= 60 {
-			panic(fmt.Sprintf("V3 rands out of range: r=%d, re_rand=%d (must be 0-59)", r, newR))
+		keyPool = AesKeyPool2025
+	default:
+		return nil, fmt.Errorf("unknown protocol version %d", version)
+	}
+
+	idx := r
+	if version != VersionV1 {
+		if r < 0 || r > 59 || newR < 0 || newR > 59 {
+			return nil, fmt.Errorf("V%d rands out of range: r=%d, newR=%d (must be 0-59)", version, r, newR)
 		}
 		idx = ((0x1000193*r)&0x3F ^ newR) % 60
-		keyPool = AesKeyPool2025[idx : idx+24]
-	default:
-		if r < 0 || r >= 96 {
-			panic(fmt.Sprintf("unknown version %d, rand out of range: %d (must be 0-95)", version, r))
-		}
-		idx = r
-		keyPool = AesKeyPool[idx : idx+24]
+	}
+	if idx < 0 || idx+24 > len(keyPool) {
+		return nil, fmt.Errorf("V%d rand out of range: %d", version, r)
 	}
 
-	newKeyPool := make([]byte, len(keyPool))
-	for i := range keyPool {
-		newKeyPool[i] = (keyPool[i] ^ 0xA5) & 0xFF
+	newKeyPool := make([]byte, 24)
+	for i := range newKeyPool {
+		newKeyPool[i] = keyPool[idx+i] ^ 0xA5
 	}
 
-	return newKeyPool
+	return newKeyPool, nil
 }

@@ -10,7 +10,10 @@ import (
 )
 
 func TestNewDev(t *testing.T) {
-	key := getKeyPool(2, 17, 42)
+	key, err := getKeyPool(VersionV2, 17, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
 	b, _ := crypto.Base64Decrypt("KrGN86tQlVmegSE8nKnnXwqLhxbr4PeQIPZzqZhXUrLgifbGDNOzjPyBuAXSWfZUMUhlQKyGZ7GbxaqCYKV8hsUbCO1vI0BG8UGrb3cIGb0=", key)
 	fmt.Println(string(b))
 	bs := bytes.Split(b, []byte("|"))
