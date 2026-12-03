@@ -32,8 +32,7 @@ var (
 	}
 
 	// AesKeyPool2025 is used for V3 (2024-2026) firmware - "re_rand=N&M&<mac>" response.
-	// Extracted from firmware httpd and confirmed in zte_modem_tools#20.
-	// Supports F-6600P 2024+, F-6201B, and 2026 firmware versions.
+	// Extracted from the firmware's httpd and published in zte_modem_tools#20.
 	AesKeyPool2025 = []byte{
 		0x9C, 0x33, 0x75, 0xD1, 0x1C, 0x42, 0x45, 0x37, 0x18, 0x48,
 		0x91, 0x73, 0x17, 0x45, 0x79, 0x44, 0x43, 0xD7, 0xD5, 0x73,
@@ -47,9 +46,10 @@ var (
 		0x6F, 0x76, 0xCE, 0x79, 0x4F, 0x49,
 	}
 
-	// Payload2026Trailer is appended to SendInfo payload for V3 (2024-2026) firmware.
-	// Sourced from reverse-engineered firmware.
-	Payload2026Trailer = []int{0, 255, 114, 70, 52, 17, 0}
+	// PayloadV3Trailer closes the V3 SendInfo payload after the two MACs. The
+	// device-side check has already returned by then (see buildV3Payload), so
+	// the values take no part in it.
+	PayloadV3Trailer = []int{0, 255, 114, 70, 52, 17, 0}
 )
 
 const (

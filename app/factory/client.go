@@ -18,7 +18,7 @@ type Factory struct {
 	cli        *resty.Client
 	key        []byte
 	clientRand int     // rand sent by client in SendSq
-	serverMac  [6]byte // MAC received from device in V3/2026 protocols
+	serverMac  [6]byte // MAC the device announced in its re_rand reply (V3)
 }
 
 // New builds a Factory for the given device and client settings. A non-empty

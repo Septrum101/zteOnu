@@ -202,13 +202,20 @@ func (f *Factory) sendInfoV3(clientMac [6]byte) error {
 	return nil
 }
 
-// buildV3Payload creates the V3 (2024-2026) SendInfo payload.
-// Structure: 4-byte header [0,1,0,2] + 6 server MAC bytes + 6 client MAC bytes + 7-byte trailer.
-// Each value is encoded as a little-endian uint32 (totaling 23 uint32s = 92 bytes).
-// The payload is verified device-side by modular exponentiation (see sendinfo.go).
-// Header and trailer sourced from reverse-engineered ZTE firmware (zte_modem_tools#20).
+// buildV3Payload creates the V3 (2024-2026) SendInfo payload: 23 little-endian
+// uint32 values - the header [0, 1, 0, 2], the six bytes of the server MAC,
+// the six bytes of the client MAC and the PayloadV3Trailer values.
+//
+// The 2024-2026 firmware checks such a payload with do_check_client (reversed
+// in zte_modem_tools#20): each header value w is taken to w^5767 mod 30049,
+// and the four results p0..p3 are combined with the key index into the
+// exponent p0*idx + p1 and the modulus p2*idx + p3. Every later value v then
+// decodes to the low byte of v^exponent mod modulus; the first six decoded
+// bytes must be the server MAC and a following six-value group the client
+// MAC. The header above makes the index drop out and selects exponent 1 and
+// modulus 6017, so the MAC bytes travel as they are; the check has returned
+// before the trailer is looked at.
 func buildV3Payload(serverMac, clientMac [6]byte) []byte {
-	// Create payload array similar to CredentialsModuleCrypto.CreatePayloadArray
 	values := make([]int, 0, 32)
 
 	// Header: [0, 1, 0, 2]
@@ -225,7 +232,7 @@ func buildV3Payload(serverMac, clientMac [6]byte) []byte {
 	}
 
 	// Trailer: [0, 255, 114, 70, 52, 17, 0]
-	values = append(values, Payload2026Trailer...)
+	values = append(values, PayloadV3Trailer...)
 
 	// Convert to bytes (little-endian int32 per value)
 	payload := make([]byte, len(values)*4)
