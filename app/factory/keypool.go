@@ -1,5 +1,7 @@
 package factory
 
+import "fmt"
+
 var (
 	// AesKeyPool is used for V1 (legacy) firmware - empty response from SendSq
 	AesKeyPool = []byte{
@@ -57,24 +59,37 @@ const (
 )
 
 // getKeyPool derives the session AES key from the sendSq parameters: r is the
-// client rand (second sent in SendSq), newR is the device's response (newrand for V2,
-// re_rand for V3). The index is derived from the XOR of ((0x1000193*r)&0x3F) and newR,
+// client rand (second sent in SendSq, 0-59), newR is the device's response (newrand for V2,
+// re_rand for V3, 0-59). The index is derived from the XOR of ((0x1000193*r)&0x3F) and newR,
 // then mod 60 for multi-pool protocols. Every key-pool byte is XORed with 0xA5.
+// Panics if r or newR is out of valid range (0-59).
 func getKeyPool(version uint8, r int, newR int) []byte {
 	var keyPool []byte
 	var idx int
 
 	switch version {
 	case VersionV1:
+		if r < 0 || r >= 96 {
+			panic(fmt.Sprintf("V1 rand out of range: %d (must be 0-95)", r))
+		}
 		idx = r
 		keyPool = AesKeyPool[idx : idx+24]
 	case VersionV2:
+		if r < 0 || r >= 60 || newR < 0 || newR >= 60 {
+			panic(fmt.Sprintf("V2 rands out of range: r=%d, newR=%d (must be 0-59)", r, newR))
+		}
 		idx = ((0x1000193*r)&0x3F ^ newR) % 60
 		keyPool = AesKeyPoolNew[idx : idx+24]
 	case VersionV3:
+		if r < 0 || r >= 60 || newR < 0 || newR >= 60 {
+			panic(fmt.Sprintf("V3 rands out of range: r=%d, re_rand=%d (must be 0-59)", r, newR))
+		}
 		idx = ((0x1000193*r)&0x3F ^ newR) % 60
 		keyPool = AesKeyPool2025[idx : idx+24]
 	default:
+		if r < 0 || r >= 96 {
+			panic(fmt.Sprintf("unknown version %d, rand out of range: %d (must be 0-95)", version, r))
+		}
 		idx = r
 		keyPool = AesKeyPool[idx : idx+24]
 	}

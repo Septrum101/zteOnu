@@ -192,12 +192,12 @@ func (f *Factory) sendInfo(mac [6]byte) error {
 
 // sendInfoV3 sends the SendInfo payload for V3 (2024-2026) protocol.
 // The command structure is "SendInfo.gch?info=N|<payload>" where N is payload length / 4.
-// The command is padded to 16 bytes and ECB-encrypted with the session key.
+// ECB encryption handles padding automatically.
 func (f *Factory) sendInfoV3(clientMac [6]byte) error {
 	payload := buildV3Payload(f.serverMac, clientMac)
 	command := append([]byte(fmt.Sprintf("SendInfo.gch?info=%d|", len(payload)/4)), payload...)
 
-	encrypted, err := crypto.ECBEncrypt(padTo16(command), f.key)
+	encrypted, err := crypto.ECBEncrypt(command, f.key)
 	if err != nil {
 		return err
 	}
@@ -244,17 +244,6 @@ func buildV3Payload(serverMac, clientMac [6]byte) []byte {
 	}
 
 	return payload
-}
-
-// padTo16 pads the command to a 16-byte boundary (AES block size).
-// V3 SendInfo commands are ~40-50 bytes; padTo16 ensures proper ECB padding.
-// ECBEncrypt then adds another block, resulting in 128+ bytes on the wire.
-func padTo16(data []byte) []byte {
-	padding := 16 - (len(data) % 16)
-	if padding == 16 {
-		return data
-	}
-	return append(data, make([]byte, padding)...)
 }
 
 func (f *Factory) factoryMode() (user string, pass string, err error) {
