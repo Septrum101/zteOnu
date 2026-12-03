@@ -84,32 +84,23 @@ func (f *Factory) sendSq() (uint8, error) {
 	return 0, fmt.Errorf("unknown response format: %s", bodyStr)
 }
 
-// parseReRandResponse handles re_rand=N&M&<mac> format for V3/2026 protocols
+// parseReRandResponse handles re_rand=N&M&<mac> format for V3 (2024-2026) protocol.
+// Parses the server rand and MAC from the response, derives the session key.
 func (f *Factory) parseReRandResponse(body []byte) uint8 {
-	// Try 2026 format first: re_rand=N&M&<6 MAC bytes>
-	if ver, ok := f.parse2026Response(body); ok {
-		return ver
-	}
-
-	// Try 2024/2025 format: re_rand=N&M&<mac bytes>
-	return f.parse2024Response(body)
-}
-
-func (f *Factory) parse2026Response(body []byte) (uint8, bool) {
 	prefix := []byte("re_rand=")
 	if !bytes.HasPrefix(body, prefix) {
-		return 0, false
+		return VersionV3 // Fallback; shouldn't reach here
 	}
 
-	// Find the two & delimiters
+	// Find the two & delimiters: re_rand=N&M&<mac>
 	rest := body[len(prefix):]
 	idx1 := bytes.IndexByte(rest, '&')
 	if idx1 < 0 {
-		return 0, false
+		return VersionV3
 	}
 	idx2 := bytes.IndexByte(rest[idx1+1:], '&')
 	if idx2 < 0 {
-		return 0, false
+		return VersionV3
 	}
 	idx2 += idx1 + 1
 
@@ -117,53 +108,19 @@ func (f *Factory) parse2026Response(body []byte) (uint8, bool) {
 	serverRandStr := string(rest[:idx1])
 	serverRand, err := strconv.Atoi(serverRandStr)
 	if err != nil {
-		return 0, false
+		return VersionV3
 	}
 
-	// Skip second number, get MAC bytes
+	// Extract MAC bytes after second &
 	macStart := idx2 + 1
 	if len(rest) < macStart+6 {
-		return 0, false
+		return VersionV3
 	}
 
 	f.serverRand = serverRand
 	copy(f.serverMac[:], rest[macStart:macStart+6])
-	f.key = getKeyPool(Version2026, f.clientRand, serverRand)
+	f.key = getKeyPool(VersionV3, f.clientRand, serverRand)
 
-	return Version2026, true
-}
-
-func (f *Factory) parse2024Response(body []byte) uint8 {
-	// Format: re_rand=N&M&<mac>
-	idx1 := bytes.IndexByte(body, '&')
-	idx2 := -1
-	if idx1 >= 0 {
-		idx2 = bytes.IndexByte(body[idx1+1:], '&')
-		if idx2 >= 0 {
-			idx2 += idx1 + 1
-		}
-	}
-
-	if idx1 < 0 || idx2 < 0 {
-		return VersionV3
-	}
-
-	// Parse re_rand value
-	prefix := []byte("re_rand=")
-	if bytes.HasPrefix(body, prefix) {
-		randStr := string(body[len(prefix):idx1])
-		if serverRand, err := strconv.Atoi(randStr); err == nil {
-			f.serverRand = serverRand
-		}
-	}
-
-	// Get MAC bytes after second &
-	macStart := idx2 + 1
-	if len(body) >= macStart+6 {
-		copy(f.serverMac[:], body[macStart:macStart+6])
-	}
-
-	f.key = getKeyPool(VersionV3, f.clientRand, f.serverRand)
 	return VersionV3
 }
 
@@ -233,9 +190,11 @@ func (f *Factory) sendInfo(mac [6]byte) error {
 	}
 }
 
-// sendInfoV3 sends the SendInfo payload for V3 (2024/2025) protocol
+// sendInfoV3 sends the SendInfo payload for V3 (2024-2026) protocol.
+// The command structure is "SendInfo.gch?info=N|<payload>" where N is payload length / 4.
+// The command is padded to 16 bytes and ECB-encrypted with the session key.
 func (f *Factory) sendInfoV3(clientMac [6]byte) error {
-	payload := buildV3Payload(f.serverMac, clientMac, f.clientRand)
+	payload := buildV3Payload(f.serverMac, clientMac)
 	command := append([]byte(fmt.Sprintf("SendInfo.gch?info=%d|", len(payload)/4)), payload...)
 
 	encrypted, err := crypto.ECBEncrypt(padTo16(command), f.key)
@@ -253,46 +212,30 @@ func (f *Factory) sendInfoV3(clientMac [6]byte) error {
 	return nil
 }
 
-// sendInfo2026 sends the SendInfo payload for 2026 protocol
-func (f *Factory) sendInfo2026(clientMac [6]byte) error {
-	payload := build2026Payload(f.serverMac, clientMac)
-	command := append([]byte("SendInfo.gch?info=23|"), payload...)
-
-	encrypted, err := crypto.ECBEncrypt(padTo16(command), f.key)
-	if err != nil {
-		return err
-	}
-
-	resp, err := f.cli.R().SetBody(encrypted).Post("webFacEntry")
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode() != 200 {
-		return fmt.Errorf("sendInfo2026 failed: %d", resp.StatusCode())
-	}
-	return nil
-}
-
-// buildV3Payload creates the payload array for V3 protocol (2024/2025)
-func buildV3Payload(serverMac, clientMac [6]byte, clientRand int) []byte {
+// buildV3Payload creates the V3 (2024-2026) SendInfo payload.
+// Structure: 4-byte header [0,1,0,2] + 6 server MAC bytes + 6 client MAC bytes + 7-byte trailer.
+// Each value is encoded as a little-endian uint32 (totaling 23 uint32s = 92 bytes).
+// The payload is verified device-side by modular exponentiation (see sendinfo.go).
+// Header and trailer sourced from reverse-engineered ZTE firmware (zte_modem_tools#20).
+func buildV3Payload(serverMac, clientMac [6]byte) []byte {
 	// Create payload array similar to CredentialsModuleCrypto.CreatePayloadArray
 	values := make([]int, 0, 32)
 
-	// Header
+	// Header: [0, 1, 0, 2]
 	values = append(values, 0, 1, 0, 2)
 
-	// Server MAC bytes
+	// Server MAC bytes (6 bytes as 6 int values)
 	for _, b := range serverMac {
 		values = append(values, int(b))
 	}
 
-	// Client MAC bytes
+	// Client MAC bytes (6 bytes as 6 int values)
 	for _, b := range clientMac {
 		values = append(values, int(b))
 	}
 
-	// Trailer for verification
-	values = append(values, 0, 255, 114, 70, 52, 17, 0)
+	// Trailer: [0, 255, 114, 70, 52, 17, 0]
+	values = append(values, Payload2026Trailer...)
 
 	// Convert to bytes (little-endian int32 per value)
 	payload := make([]byte, len(values)*4)
@@ -303,35 +246,9 @@ func buildV3Payload(serverMac, clientMac [6]byte, clientRand int) []byte {
 	return payload
 }
 
-// build2026Payload creates the payload for 2026 protocol
-func build2026Payload(serverMac, clientMac [6]byte) []byte {
-	values := make([]int, 0, 32)
-
-	// Header
-	values = append(values, 0, 1, 0, 2)
-
-	// Server MAC bytes
-	for _, b := range serverMac {
-		values = append(values, int(b))
-	}
-
-	// Client MAC bytes
-	for _, b := range clientMac {
-		values = append(values, int(b))
-	}
-
-	// 2026 specific trailer
-	values = append(values, Payload2026Trailer...)
-
-	// Convert to bytes
-	payload := make([]byte, len(values)*4)
-	for i, v := range values {
-		binary.LittleEndian.PutUint32(payload[i*4:], uint32(v))
-	}
-
-	return payload
-}
-
+// padTo16 pads the command to a 16-byte boundary (AES block size).
+// V3 SendInfo commands are ~40-50 bytes; padTo16 ensures proper ECB padding.
+// ECBEncrypt then adds another block, resulting in 128+ bytes on the wire.
 func padTo16(data []byte) []byte {
 	padding := 16 - (len(data) % 16)
 	if padding == 16 {
@@ -399,7 +316,7 @@ func (f *Factory) handle(mac *[6]byte) (tlUser string, tlPass string, err error)
 	fmt.Print("step [3] check login auth: ")
 	switch ver {
 	case VersionV1:
-		if err = f.checkLoginAuthVersion("", false); err != nil {
+		if err = f.checkLoginAuth(); err != nil {
 			return
 		}
 	case VersionV2:
@@ -421,25 +338,10 @@ func (f *Factory) handle(mac *[6]byte) (tlUser string, tlPass string, err error)
 		if err = f.sendInfoV3(*mac); err != nil {
 			return
 		}
-		// Try different version strings
-		if err = f.checkLoginAuthVersion("61", false); err != nil {
-			if err = f.checkLoginAuthVersion("50", false); err != nil {
-				return
-			}
-		}
-	case Version2026:
-		if mac == nil {
-			err = errors.New("device requires a client MAC (SendInfo 2026)")
-			return
-		}
-		if err = f.sendInfo2026(*mac); err != nil {
-			return
-		}
-		if err = f.checkLoginAuthVersion("61", true); err != nil {
+		// Try version50 first (confirmed upstream form), then version61 fallback
+		if err = f.checkLoginAuthVersion("50", false); err != nil {
 			if err = f.checkLoginAuthVersion("61", false); err != nil {
-				if err = f.checkLoginAuthVersion("50", false); err != nil {
-					return
-				}
+				return
 			}
 		}
 	}

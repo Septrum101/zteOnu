@@ -29,8 +29,9 @@ var (
 		0x4F, 0x67, 0xEC, 0x97, 0xF4, 0x99,
 	}
 
-	// AesKeyPool2025 is used for V3 (2024-2026) firmware - "re_rand=N&..." response
-	// Supports F-6600P 2024+, F-6201B, and 2026 firmware versions
+	// AesKeyPool2025 is used for V3 (2024-2026) firmware - "re_rand=N&M&<mac>" response.
+	// Extracted from firmware httpd and confirmed in zte_modem_tools#20.
+	// Supports F-6600P 2024+, F-6201B, and 2026 firmware versions.
 	AesKeyPool2025 = []byte{
 		0x9C, 0x33, 0x75, 0xD1, 0x1C, 0x42, 0x45, 0x37, 0x18, 0x48,
 		0x91, 0x73, 0x17, 0x45, 0x79, 0x44, 0x43, 0xD7, 0xD5, 0x73,
@@ -44,19 +45,21 @@ var (
 		0x6F, 0x76, 0xCE, 0x79, 0x4F, 0x49,
 	}
 
-	// Payload2026Trailer is appended to SendInfo payload for 2026 firmware
+	// Payload2026Trailer is appended to SendInfo payload for V3 (2024-2026) firmware.
+	// Sourced from reverse-engineered firmware.
 	Payload2026Trailer = []int{0, 255, 114, 70, 52, 17, 0}
 )
 
 const (
-	VersionV1   uint8 = 1 // Legacy: empty response
-	VersionV2   uint8 = 2 // 2022: "newrand=N"
-	VersionV3   uint8 = 3 // 2024-2025: "re_rand=N&M&<mac>"
-	Version2026 uint8 = 4 // 2026: "re_rand=N&M&<mac>" with extended payload
+	VersionV1 uint8 = 1 // Legacy: empty response
+	VersionV2 uint8 = 2 // 2022: "newrand=N"
+	VersionV3 uint8 = 3 // 2024-2026: "re_rand=N&M&<mac>"
 )
 
-// getKeyPool derives the session AES key from the sendSq parameters.
-// Every key-pool byte is xored with 0xA5.
+// getKeyPool derives the session AES key from the sendSq parameters: r is the
+// client rand (second sent in SendSq), newR is the device's response (newrand for V2,
+// re_rand for V3). The index is derived from the XOR of ((0x1000193*r)&0x3F) and newR,
+// then mod 60 for multi-pool protocols. Every key-pool byte is XORed with 0xA5.
 func getKeyPool(version uint8, r int, newR int) []byte {
 	var keyPool []byte
 	var idx int
@@ -68,7 +71,7 @@ func getKeyPool(version uint8, r int, newR int) []byte {
 	case VersionV2:
 		idx = ((0x1000193*r)&0x3F ^ newR) % 60
 		keyPool = AesKeyPoolNew[idx : idx+24]
-	case VersionV3, Version2026:
+	case VersionV3:
 		idx = ((0x1000193*r)&0x3F ^ newR) % 60
 		keyPool = AesKeyPool2025[idx : idx+24]
 	default:
@@ -82,33 +85,4 @@ func getKeyPool(version uint8, r int, newR int) []byte {
 	}
 
 	return newKeyPool
-}
-
-// getKeyPoolWithFallback tries multiple key pools for protocols that may use different keys
-func getKeyPoolWithFallback(version uint8, r int, newR int) [][]byte {
-	var pools [][]byte
-	idx := ((0x1000193*r)&0x3F ^ newR) % 60
-
-	switch version {
-	case VersionV3, Version2026:
-		// Try 2025 pool first, then fall back to 2022
-		pools = append(pools, xorPool(AesKeyPool2025[idx:idx+24]))
-		pools = append(pools, xorPool(AesKeyPoolNew[idx:idx+24]))
-	case VersionV2:
-		// Try 2022 pool first, then fall back to original
-		pools = append(pools, xorPool(AesKeyPoolNew[idx:idx+24]))
-		pools = append(pools, xorPool(AesKeyPool[idx:idx+24]))
-	default:
-		pools = append(pools, xorPool(AesKeyPool[r:r+24]))
-	}
-
-	return pools
-}
-
-func xorPool(pool []byte) []byte {
-	result := make([]byte, len(pool))
-	for i := range pool {
-		result[i] = (pool[i] ^ 0xA5) & 0xFF
-	}
-	return result
 }
