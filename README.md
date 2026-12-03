@@ -55,7 +55,7 @@ writes the same permanent settings but applies them by rebooting the device; the
 
 ## Supported Protocol Versions
 
-The tool supports four webFac protocol versions:
+The tool supports three webFac protocol versions:
 
 | Version | Firmware   | Response Format      | Key Pool          | Client MAC Required |
 |---------|------------|----------------------|-------------------|---------------------|
@@ -72,8 +72,13 @@ The tool supports four webFac protocol versions:
 ```
 idx = ((0x1000193 * clientRand) & 0x3F ^ serverRand) % 60
 ```
-The `SendInfo` payload uses the new 92-byte format: 4-byte header `[0,1,0,2]` + server MAC + client MAC + 7-byte trailer.
-Device-side verification uses modular exponentiation with MAC bytes, same as V1/V2.
+The `SendInfo` payload is 23 little-endian `uint32` values (92 bytes): a 4-value header `[0,1,0,2]`, the 6 bytes of
+the server MAC, the 6 bytes of the client MAC and a 7-value trailer. The device checks it with a modular exponentiation
+as in V1/V2, but by a different scheme: the header values choose the exponent and modulus, the next six values must
+reproduce the server MAC and the six after them the client MAC.
+
+**V3 is not confirmed on hardware.** It has only been checked offline, against the device-side algorithm published in
+[douniwan5788/zte_modem_tools#20](https://github.com/douniwan5788/zte_modem_tools/issues/20).
 
 ## Notes on the client MAC
 
