@@ -9,14 +9,16 @@ import (
 
 // Factory drives the reverse-engineered webFac HTTP flow of the ONU.
 type Factory struct {
-	user   string
-	passwd string
-	ip     string
-	port   int
-	iface  string
-	mac    string
-	cli    *resty.Client
-	key    []byte
+	user       string
+	passwd     string
+	ip         string
+	port       int
+	iface      string
+	mac        string
+	cli        *resty.Client
+	key        []byte
+	clientRand int     // rand sent by client in SendSq
+	serverMac  [6]byte // MAC the device announced in its re_rand reply (V3)
 }
 
 // New builds a Factory for the given device and client settings. A non-empty
