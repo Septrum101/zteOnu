@@ -19,7 +19,12 @@ type Factory struct {
 	key        []byte
 	clientRand int     // rand sent by client in SendSq
 	serverMac  [6]byte // MAC the device announced in its re_rand reply (V3)
+	proof      string  // V3 SendInfo MAC-proof layout (see proof.go); "" means ProofRerand22
 }
+
+// SetProofProfile selects the V3 SendInfo MAC-proof layout: ProofRerand22
+// (default) or ProofRerand34. The zero value is treated as ProofRerand22.
+func (f *Factory) SetProofProfile(profile string) { f.proof = profile }
 
 // New builds a Factory for the given device and client settings. A non-empty
 // mac is the only candidate used for the SendInfo payload (see ClientMAC).

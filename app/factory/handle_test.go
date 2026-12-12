@@ -160,8 +160,8 @@ func TestHandleLegacyCommands(t *testing.T) {
 // when the device refuses the first form.
 func TestHandleV3(t *testing.T) {
 	clientMac := [6]byte{0x00, 0x07, 0x29, 0x55, 0x35, 0x57}
-	payload := buildV3Payload(fakeONUMAC, clientMac)
-	v3SendInfo := fmt.Sprintf("SendInfo.gch?info=%d|%s", len(payload)/4, bytes.TrimRight(payload, "\x00"))
+	payload := buildProof22(fakeONUMAC, clientMac)
+	v3SendInfo := fmt.Sprintf("SendInfo.gch?info=%d|%s", len(payload), wordsToLE(payload))
 	sqReply := append([]byte("re_rand=42&30&"), fakeONUMAC[:]...)
 
 	cases := []struct {

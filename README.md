@@ -52,6 +52,7 @@ writes the same permanent settings but applies them by rebooting the device; the
 | `--tp`             |       | `23`           | ONU telnet port                                                                                                                                                             |
 | `--iface`          |       | `""`           | network interface whose MAC to use (default: auto-detected from the route to the ONU)                                                                                       |
 | `--mac`            | `-m`  | `""`           | custom client MAC for the `SendInfo` payload (e.g. `00:07:29:55:35:57`); overrides `--iface` and auto-detection                                                             |
+| `--proof`          |       | `rerand22`     | V3 `SendInfo` MAC-proof layout: `rerand22` (2024/2025 firmware) or `rerand34` (2026 firmware)                                                                                |
 
 ## Supported Protocol Versions
 
@@ -72,13 +73,24 @@ The tool supports three webFac protocol versions:
 ```
 idx = ((0x1000193 * clientRand) & 0x3F ^ serverRand) % 60
 ```
-The `SendInfo` payload is 23 little-endian `uint32` values (92 bytes): a 4-value header `[0,1,0,2]`, the 6 bytes of
-the server MAC, the 6 bytes of the client MAC and a 7-value trailer. The device checks it with a modular exponentiation
-as in V1/V2, but by a different scheme: the header values choose the exponent and modulus, the next six values must
-reproduce the server MAC and the six after them the client MAC.
+The `SendInfo` payload is a sequence of little-endian `uint32` words in one of two layouts:
 
-**V3 is not confirmed on hardware.** It has only been checked offline, against the device-side algorithm published in
-[douniwan5788/zte_modem_tools#20](https://github.com/douniwan5788/zte_modem_tools/issues/20).
+- `rerand22` (default, 2024/2025 firmware): a 4-word header, the device MAC, the client MAC and the client MAC
+  again, every byte encoded as a word that the device decodes back to it (22 words).
+- `rerand34` (2026 firmware): a 4-word header `[0,1,0,9893]`, the raw device MAC, the client MAC twice and a fixed
+  12-byte trailer (34 words).
+
+The device checks the payload with a modular exponentiation as in V1/V2, but by a different scheme: each of the four
+header words `w` is taken to `w^5767 mod 30049`, the four results are combined with the key index into the exponent
+and the modulus used for every later word, and the low byte of the result is kept; the first six decoded bytes must be
+the device MAC and a later six-byte group the client MAC. Both headers above make the key index drop out and select
+exponent 1 and modulus 5767.
+
+`rerand22` is confirmed on hardware (ZXHN F7615UV3b-E-C, China Unicom, 2025-01 firmware): the handshake, a temporary
+telnet login and the permanent root telnet were all verified. The 34-word `rerand34` layout is used by 2026 firmware
+and is accepted by the replicated device-side check, but has not been confirmed on hardware here. Earlier builds sent
+a 23-word payload that only the replicated offline check accepted; real firmware closed the connection at `SendInfo`,
+so it has been replaced by these two layouts.
 
 ## Notes on the client MAC
 
