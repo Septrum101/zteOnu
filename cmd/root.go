@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/septrum101/zteOnu/app/factory"
 	"github.com/septrum101/zteOnu/app/onu"
 	"github.com/septrum101/zteOnu/version"
 )
@@ -21,13 +22,14 @@ var (
 	telnetPort    int
 	iface         string
 	mac           string
+	proof         string
 
 	rootCmd = &cobra.Command{
-		Use: "zteOnu",
-		Run: func(cmd *cobra.Command, args []string) {
-			if err := run(); err != nil {
-				fmt.Println(err)
-			}
+		Use:           "zteOnu",
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return run()
 		},
 	}
 )
@@ -42,6 +44,7 @@ func init() {
 	rootCmd.PersistentFlags().IntVar(&telnetPort, "tp", 23, "ONU telnet port")
 	rootCmd.PersistentFlags().StringVar(&iface, "iface", "", "network interface whose MAC to use (default: auto-detected from the route to the ONU)")
 	rootCmd.PersistentFlags().StringVarP(&mac, "mac", "m", "", "custom client MAC address for the SendInfo payload (e.g. 00:07:29:55:35:57); overrides --iface and auto-detection")
+	rootCmd.PersistentFlags().StringVar(&proof, "proof", factory.ProofRerand22, "V3 SendInfo MAC-proof layout: rerand22 (2024/2025 firmware) or rerand34 (2026 firmware)")
 }
 
 func run() error {
@@ -49,6 +52,9 @@ func run() error {
 
 	if telnet && telnetRestart {
 		return errors.New("--telnet (in-place restart) and --telnet-restart (reboot) are mutually exclusive")
+	}
+	if proof != factory.ProofRerand22 && proof != factory.ProofRerand34 {
+		return fmt.Errorf("unknown proof profile %q (want %q or %q)", proof, factory.ProofRerand22, factory.ProofRerand34)
 	}
 
 	t, _, _, err := onu.OpenTempTelnet(onu.Options{
@@ -59,6 +65,7 @@ func run() error {
 		TelnetPort: telnetPort,
 		Iface:      iface,
 		Mac:        mac,
+		Proof:      proof,
 	})
 	if err != nil {
 		return err

@@ -18,6 +18,7 @@ type Options struct {
 	TelnetPort int
 	Iface      string
 	Mac        string
+	Proof      string // V3 SendInfo MAC-proof layout: factory.ProofRerand22 (default) or ProofRerand34
 }
 
 // OpenTempTelnet runs the webFac flow for the client MAC selected by --iface,
@@ -27,6 +28,7 @@ type Options struct {
 // actually log in; on failure the returned connection is nil.
 func OpenTempTelnet(opts Options) (*telnet.Telnet, string, string, error) {
 	fac := factory.New(opts.User, opts.Pass, opts.IP, opts.HTTPPort, opts.Iface, opts.Mac)
+	fac.SetProofProfile(opts.Proof)
 
 	mac, err := fac.ClientMAC()
 	if err != nil {

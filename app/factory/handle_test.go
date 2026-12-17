@@ -160,8 +160,8 @@ func TestHandleLegacyCommands(t *testing.T) {
 // when the device refuses the first form.
 func TestHandleV3(t *testing.T) {
 	clientMac := [6]byte{0x00, 0x07, 0x29, 0x55, 0x35, 0x57}
-	payload := buildV3Payload(fakeONUMAC, clientMac)
-	v3SendInfo := fmt.Sprintf("SendInfo.gch?info=%d|%s", len(payload)/4, bytes.TrimRight(payload, "\x00"))
+	payload := buildProof22(fakeONUMAC, clientMac)
+	v3SendInfo := fmt.Sprintf("SendInfo.gch?info=%d|%s", len(payload), wordsToLE(payload))
 	sqReply := append([]byte("re_rand=42&30&"), fakeONUMAC[:]...)
 
 	cases := []struct {
@@ -199,6 +199,73 @@ func TestHandleV3(t *testing.T) {
 				t.Errorf("commands sent to the device:\n got  %q\n want %q", *cmds, tc.want)
 			}
 		})
+	}
+}
+
+// runFlowProof is runFlow with an explicit V3 proof profile.
+func runFlowProof(t *testing.T, srv *httptest.Server, clientMac [6]byte, proof string) (user string, pass string, err error) {
+	t.Helper()
+
+	f := &Factory{user: testUser, passwd: testPass, cli: resty.New().SetBaseURL(srv.URL)}
+	f.SetProofProfile(proof)
+	return f.handle(&clientMac)
+}
+
+// TestHandleV3ProofProfiles runs the V3 flow with each proof profile and checks
+// that the exact SendInfo payload for that layout reaches the device. The
+// default profile must behave as rerand22.
+func TestHandleV3ProofProfiles(t *testing.T) {
+	clientMac := [6]byte{0x00, 0x07, 0x29, 0x55, 0x35, 0x57}
+	sqReply := append([]byte("re_rand=42&30&"), fakeONUMAC[:]...)
+
+	cases := []struct {
+		name  string
+		proof string
+		words []uint32
+	}{
+		{"default", "", buildProof22(fakeONUMAC, clientMac)},
+		{ProofRerand22, ProofRerand22, buildProof22(fakeONUMAC, clientMac)},
+		{ProofRerand34, ProofRerand34, buildProof34(fakeONUMAC, clientMac)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, cmds := startFakeONU(t, VersionV3, 42, sqReply, 0)
+
+			user, pass, err := runFlowProof(t, srv, clientMac, tc.proof)
+			if err != nil {
+				t.Fatalf("handle: %v", err)
+			}
+			if user != "telecom" || pass != "temp1234" {
+				t.Errorf("credentials = %q/%q, want telecom/temp1234", user, pass)
+			}
+			// The device-side decryption trims the zero padding (including
+			// the trailing zero bytes of the last 34-word payload word).
+			sendInfo := fmt.Sprintf("SendInfo.gch?info=%d|%s", len(tc.words), bytes.TrimRight(wordsToLE(tc.words), "\x00"))
+			want := []string{sendInfo, checkLoginAuthCommand("50"), factoryModeCommand}
+			if !slices.Equal(*cmds, want) {
+				t.Errorf("commands sent to the device:\n got  %q\n want %q", *cmds, want)
+			}
+		})
+	}
+}
+
+// TestHandleV3UnknownProof checks that an unsupported proof profile fails the
+// flow at SendInfo with a clear error, before any credential or factory-mode
+// command is sent.
+func TestHandleV3UnknownProof(t *testing.T) {
+	clientMac := [6]byte{0x00, 0x07, 0x29, 0x55, 0x35, 0x57}
+	sqReply := append([]byte("re_rand=42&30&"), fakeONUMAC[:]...)
+	srv, cmds := startFakeONU(t, VersionV3, 42, sqReply, 0)
+
+	_, _, err := runFlowProof(t, srv, clientMac, "bogus")
+	if err == nil || !strings.Contains(err.Error(), "unknown proof profile") {
+		t.Fatalf("handle error = %v, want it to mention the unknown proof profile", err)
+	}
+	for _, cmd := range *cmds {
+		if strings.HasPrefix(cmd, "SendInfo.gch") || strings.HasPrefix(cmd, "CheckLoginAuth.gch") || strings.HasPrefix(cmd, "FactoryMode.gch") {
+			t.Errorf("flow continued after the invalid profile and sent %q", cmd)
+		}
 	}
 }
 

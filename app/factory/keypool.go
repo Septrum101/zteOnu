@@ -45,11 +45,6 @@ var (
 		0xDC, 0x67, 0x9F, 0x9E, 0xDC, 0x46, 0x37, 0x5F, 0x84, 0x9F,
 		0x6F, 0x76, 0xCE, 0x79, 0x4F, 0x49,
 	}
-
-	// PayloadV3Trailer closes the V3 SendInfo payload after the two MACs. The
-	// device-side check has already returned by then (see buildV3Payload), so
-	// the values take no part in it.
-	PayloadV3Trailer = []int{0, 255, 114, 70, 52, 17, 0}
 )
 
 const (

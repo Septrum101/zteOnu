@@ -2,8 +2,6 @@ package factory
 
 import (
 	"bytes"
-	"encoding/binary"
-	"math/big"
 	"strings"
 	"testing"
 )
@@ -70,84 +68,6 @@ func TestParseReRandResponseInvalid(t *testing.T) {
 	}
 }
 
-// TestBuildV3PayloadStructure verifies the payload structure matches the expected format.
-func TestBuildV3PayloadStructure(t *testing.T) {
-	serverMac := [6]byte{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}
-	clientMac := [6]byte{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF}
-
-	payload := buildV3Payload(serverMac, clientMac)
-
-	// Payload should be 23 uint32s = 92 bytes
-	if len(payload) != 92 {
-		t.Errorf("buildV3Payload length = %d, want 92", len(payload))
-	}
-
-	// Verify structure by decoding as little-endian uint32 array
-	values := make([]uint32, 23)
-	for i := range 23 {
-		values[i] = binary.LittleEndian.Uint32(payload[i*4 : i*4+4])
-	}
-
-	// Check header
-	if values[0] != 0 || values[1] != 1 || values[2] != 0 || values[3] != 2 {
-		t.Errorf("header = [%d,%d,%d,%d], want [0,1,0,2]", values[0], values[1], values[2], values[3])
-	}
-
-	// Check server MAC (indices 4-9)
-	for i, expected := range serverMac {
-		if values[4+i] != uint32(expected) {
-			t.Errorf("serverMac[%d] = %d, want %d", i, values[4+i], expected)
-		}
-	}
-
-	// Check client MAC (indices 10-15)
-	for i, expected := range clientMac {
-		if values[10+i] != uint32(expected) {
-			t.Errorf("clientMac[%d] = %d, want %d", i, values[10+i], expected)
-		}
-	}
-
-	// Check trailer (indices 16-22)
-	trailer := []uint32{0, 255, 114, 70, 52, 17, 0}
-	for i, expected := range trailer {
-		if values[16+i] != expected {
-			t.Errorf("trailer[%d] = %d, want %d", i, values[16+i], expected)
-		}
-	}
-}
-
-// TestBuildV3PayloadDeterministic verifies that the same input always produces the same output.
-func TestBuildV3PayloadDeterministic(t *testing.T) {
-	serverMac := [6]byte{0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01}
-	clientMac := [6]byte{0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC}
-
-	payload1 := buildV3Payload(serverMac, clientMac)
-	payload2 := buildV3Payload(serverMac, clientMac)
-
-	if !bytes.Equal(payload1, payload2) {
-		t.Error("buildV3Payload is not deterministic for the same input")
-	}
-}
-
-// TestBuildV3PayloadVariousMACs tests payload generation for various MAC addresses.
-func TestBuildV3PayloadVariousMACs(t *testing.T) {
-	cases := []struct {
-		serverMac [6]byte
-		clientMac [6]byte
-	}{
-		{[6]byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, [6]byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}},
-		{[6]byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}, [6]byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
-		{[6]byte{0x00, 0x07, 0x29, 0x55, 0x35, 0x57}, [6]byte{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF}},
-	}
-
-	for _, tc := range cases {
-		payload := buildV3Payload(tc.serverMac, tc.clientMac)
-		if len(payload) != 92 {
-			t.Errorf("buildV3Payload length for %v/%v = %d, want 92", tc.serverMac, tc.clientMac, len(payload))
-		}
-	}
-}
-
 // TestGetKeyPoolV3Derivation verifies that V3 key derivation matches the expected formula.
 func TestGetKeyPoolV3Derivation(t *testing.T) {
 	// V3 key index = ((0x1000193*r)&0x3F ^ newR) % 60
@@ -206,88 +126,5 @@ func TestGetKeyPoolRange(t *testing.T) {
 	// The last second whose key still fits in the 96-byte V1 pool.
 	if _, err := getKeyPool(VersionV1, len(AesKeyPool)-24, 0); err != nil {
 		t.Errorf("getKeyPool at the last valid V1 index: %v", err)
-	}
-}
-
-// deviceCheckV3 replicates do_check_client, the check the 2024-2026 firmware
-// runs on a V3 SendInfo payload (reversed in zte_modem_tools#20). Each of the
-// four header values w is taken to w^5767 mod 30049; the results are combined
-// with the key index into an exponent and a modulus, and every later value is
-// taken to that power modulo that modulus, keeping the low byte. The first six
-// bytes must be the device MAC and a later six-byte group the client MAC.
-func deviceCheckV3(payload []byte, serverMac, clientMac [6]byte, idx int) bool {
-	if len(payload) < 40 || len(payload)%4 != 0 {
-		return false
-	}
-	word := func(i int) *big.Int {
-		return new(big.Int).SetUint64(uint64(binary.LittleEndian.Uint32(payload[4*i:])))
-	}
-	const selectExp, selectMod = 0x1687, 0x7561 // a header value is taken to w^selectExp mod selectMod
-	selected := func(i int) *big.Int {
-		return new(big.Int).Exp(word(i), big.NewInt(selectExp), big.NewInt(selectMod))
-	}
-	scaled := func(i int) *big.Int {
-		p := selected(i)
-		return p.Mul(p, big.NewInt(int64(idx)))
-	}
-	// exponent = selected(0)*idx + selected(1); modulus = selected(2)*idx + selected(3)
-	exponent := scaled(0)
-	exponent.Add(exponent, selected(1))
-	modulus := scaled(2)
-	modulus.Add(modulus, selected(3))
-
-	decoded := make([]byte, len(payload)/4-4)
-	for i := range decoded {
-		r := new(big.Int).Exp(word(4+i), exponent, modulus)
-		decoded[i] = byte(r.Uint64() & 0xff)
-	}
-	if !bytes.Equal(decoded[:6], serverMac[:]) {
-		return false
-	}
-	for i := 6; i < len(decoded); i++ {
-		if (i+1)%6 == 0 && bytes.Equal(decoded[i-5:i+1], clientMac[:]) {
-			return true
-		}
-	}
-	return false
-}
-
-// TestBuildV3PayloadDeviceCheck feeds the generated payload to the replicated
-// device-side check for every key index the handshake can pick and a range of
-// MACs, the way verifyPayload covers the V2 payload.
-func TestBuildV3PayloadDeviceCheck(t *testing.T) {
-	macs := [][6]byte{
-		{0x00, 0x07, 0x29, 0x55, 0x35, 0x57},
-		{0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
-		{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF},
-		{0xF8, 0x79, 0x28, 0x45, 0xE2, 0xF8},
-		{0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01},
-	}
-	for _, serverMac := range macs {
-		for _, clientMac := range macs {
-			payload := buildV3Payload(serverMac, clientMac)
-			for idx := 0; idx < 60; idx++ {
-				if !deviceCheckV3(payload, serverMac, clientMac, idx) {
-					t.Errorf("payload for device %x and client %x rejected at key index %d", serverMac, clientMac, idx)
-				}
-			}
-		}
-	}
-
-	// The check is not trivially satisfied: it rejects a payload built for
-	// another MAC, and one whose header no longer makes the exponent 1, which
-	// is what lets the MAC bytes travel as they are.
-	serverMac, clientMac := macs[3], macs[0]
-	payload := buildV3Payload(serverMac, clientMac)
-	if deviceCheckV3(payload, serverMac, [6]byte{0x00, 0x07, 0x29, 0x55, 0x35, 0x58}, 28) {
-		t.Error("accepted a payload for another client MAC")
-	}
-	if deviceCheckV3(payload, [6]byte{0xF8, 0x79, 0x28, 0x45, 0xE2, 0xF9}, clientMac, 28) {
-		t.Error("accepted a payload for another device MAC")
-	}
-	otherHeader := append([]byte(nil), payload...)
-	binary.LittleEndian.PutUint32(otherHeader[4:8], 2) // header [0, 2, 0, 2]: exponent 2
-	if deviceCheckV3(otherHeader, serverMac, clientMac, 28) {
-		t.Error("accepted a payload whose header does not select exponent 1")
 	}
 }

@@ -52,6 +52,7 @@ writes the same permanent settings but applies them by rebooting the device; the
 | `--tp`             |       | `23`           | ONU telnet port                                                                                                                                                             |
 | `--iface`          |       | `""`           | network interface whose MAC to use (default: auto-detected from the route to the ONU)                                                                                       |
 | `--mac`            | `-m`  | `""`           | custom client MAC for the `SendInfo` payload (e.g. `00:07:29:55:35:57`); overrides `--iface` and auto-detection                                                             |
+| `--proof`          |       | `rerand22`     | V3 `SendInfo` MAC-proof layout: `rerand22` (2024/2025 firmware) or `rerand34` (2026 firmware)                                                                                |
 
 ## Supported Protocol Versions
 
@@ -72,18 +73,66 @@ The tool supports three webFac protocol versions:
 ```
 idx = ((0x1000193 * clientRand) & 0x3F ^ serverRand) % 60
 ```
-The `SendInfo` payload is 23 little-endian `uint32` values (92 bytes): a 4-value header `[0,1,0,2]`, the 6 bytes of
-the server MAC, the 6 bytes of the client MAC and a 7-value trailer. The device checks it with a modular exponentiation
-as in V1/V2, but by a different scheme: the header values choose the exponent and modulus, the next six values must
-reproduce the server MAC and the six after them the client MAC.
+The `SendInfo` payload is a sequence of little-endian `uint32` words in one of two layouts:
 
-**V3 is not confirmed on hardware.** It has only been checked offline, against the device-side algorithm published in
-[douniwan5788/zte_modem_tools#20](https://github.com/douniwan5788/zte_modem_tools/issues/20).
+- `rerand22` (default, 2024/2025 firmware): a 4-word header, the device MAC, the client MAC and the client MAC
+  again, every byte encoded as a word that the device decodes back to it (22 words).
+- `rerand34` (2026 firmware): a 4-word header `[0,1,0,9893]`, the raw device MAC, the client MAC twice and a fixed
+  12-byte trailer (34 words).
+
+The device checks the payload with a modular exponentiation as in V1/V2, but by a different scheme: each of the four
+header words `w` is taken to `w^5767 mod 30049`, the four results are combined with the key index into the exponent
+and the modulus used for every later word, and the low byte of the result is kept; the first six decoded bytes must be
+the device MAC and a later six-byte group the client MAC. Both headers above make the key index drop out and select
+exponent 1 and modulus 5767.
+
+`rerand22` is confirmed on hardware (ZXHN F7615UV3b-E-C, China Unicom, 2025-01 firmware): the handshake, a temporary
+telnet login and the permanent root telnet were all verified. It has also been independently confirmed on a
+ZXHN G7606V6 (China Unicom, V3.0.5P1T2, hardware V3.0, XGPON), where `SendInfo` returned HTTP 200 (reported in #22).
+`rerand34` is the 2026-firmware layout; on the F7615UV3b-E-C it also produced temp credentials and a verified telnet
+login, so if one layout is rejected it is worth trying the other. Earlier builds sent a 23-word payload that only the
+replicated offline check accepted; real firmware closed the connection at `SendInfo`, so it has been replaced by
+these two layouts.
+
+## Firmware caveats (V3)
+
+The items below are outside the `SendInfo` change in this PR, but they explain most of the failures seen when the
+flow does not reach a shell:
+
+- **`version61` is rejected on some firmware.** The flow sends `CheckLoginAuth.gch?version50&...` first and only
+  falls back to `version61` when version 50 is rejected. On a ZXHN G7606V6 (V3.0.5P1T2), `version50` returned 401
+  for rejected credentials while `version61` returned HTTP 503 with an empty body before any credential check. As
+  reported in #22, releases up to v0.1.3 send only `version61`, so they cannot get past `CheckLoginAuth` on such
+  devices.
+- **`CheckLoginAuth` is a credential gate, not a protocol puzzle.** No payload or key change bypasses it. Which
+  accounts are accepted differs by firmware: on the G7606V6 even the sticker `user` account (verified working in the
+  web UI) was rejected, which suggests that device only accepts an admin-level `DevAuthInfo` entry; on the
+  F7615UV3b-E-C the sticker `user` account is accepted and `DevAuthInfo` has two enabled entries (Level 1 and
+  Level 2).
+- **Web login lockout.** After three failed web login attempts the device may lock web logins for roughly 60
+  seconds.
+- **Proof MAC vs. client MAC.** A proof MAC equal to the ONU's own MAC is accepted at the `SendInfo` step (HTTP 200
+  reported on the G7606V6; steps 0-4 passed on the F7615UV3b-E-C). On the F7615UV3b-E-C, however, the temp telnet
+  login with those credentials was rejected (`Access denied`), while the source MAC of the HTTP requests verified.
+  So a MAC that works for `SendInfo` is not necessarily enough end-to-end; when in doubt pass `--mac` with the MAC
+  the ONU sees as the request source.
+- **Intermediate responses are not end-to-end success.** HTTP 200 from `SendInfo` or `CheckLoginAuth` only means that
+  step succeeded; the device may still reject the temporary telnet login. A run is successful only when it prints
+  `telnet verified, temp factory telnet is open` (plus the permanent-telnet confirmation for `--telnet` /
+  `--telnet-restart`). A `telnet verification failed` error therefore means the webFac flow succeeded but the
+  granted credentials were not accepted.
+
+Tested on:
+
+| Model | Firmware | `rerand22` | `rerand34` | Notes |
+|-------|----------|------------|------------|-------|
+| ZXHN F7615UV3b-E-C | China Unicom, 2025-01 (Linux 5.4.196) | OK (temp + permanent telnet) | OK (temp telnet) | sticker `user` accepted by `CheckLoginAuth` |
+| ZXHN G7606V6 | V3.0.5P1T2 (hardware V3.0, XGPON) | OK (`SendInfo` HTTP 200) | not tested | `version61` -> 503; valid web accounts rejected |
 
 ## Notes on the client MAC
 
 The `SendInfo` payload encodes the MAC address of a local network interface (see `app/factory`). The device only
-authorizes MAC addresses it accepts, so:
+authorizes MAC addresses it accepts, so (for V3 also see [Firmware caveats](#firmware-caveats-v3)):
 
 - Without `--iface` or `--mac` the interface that routes to the ONU is auto-detected and its MAC is used.
 - The MAC must be one the device accepts. Historically the device accepted `00:07:29:55:35:57`; supply it via `--mac`
