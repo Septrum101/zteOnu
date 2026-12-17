@@ -3,6 +3,8 @@ package factory
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
+	"fmt"
 	"math/big"
 	"testing"
 )
@@ -50,6 +52,58 @@ func deviceCheckV3(payload []byte, serverMac, clientMac [6]byte, idx int) bool {
 	return false
 }
 
+// validateProofLayout strictly validates the complete payload layout for
+// profile: word count, header, MAC groups and the 34-word trailer. The
+// faithful deviceCheckV3 models the firmware's decoded-MAC check, which is
+// lenient about trailing fields; these tests additionally require the layout
+// to be complete, so a truncated or mutated payload cannot pass unnoticed.
+func validateProofLayout(profile string, words []uint32, serverMac, clientMac [6]byte) error {
+	switch profile {
+	case ProofRerand22:
+		if len(words) != 22 {
+			return fmt.Errorf("rerand22: %d words, want 22", len(words))
+		}
+		for i, want := range []uint32{0, 1, 0, 5767} {
+			if got := powMod(words[i], 0x1687, 0x7561); got != want {
+				return fmt.Errorf("rerand22: header word %d decodes to %d, want %d", i, got, want)
+			}
+		}
+		want := make([]byte, 0, 18)
+		want = append(want, serverMac[:]...)
+		want = append(want, clientMac[:]...)
+		want = append(want, clientMac[:]...)
+		for i, b := range want {
+			if got := byte(powMod(words[4+i], 1, 5767)); got != b {
+				return fmt.Errorf("rerand22: MAC byte %d decodes to %#x, want %#x", i, got, b)
+			}
+		}
+		return nil
+	case ProofRerand34:
+		want := make([]uint32, 0, 34)
+		want = append(want, 0, 1, 0, 9893)
+		for _, b := range serverMac {
+			want = append(want, uint32(b))
+		}
+		for _, mac := range [][6]byte{clientMac, clientMac} {
+			for _, b := range mac {
+				want = append(want, uint32(b))
+			}
+		}
+		want = append(want, 0x00, 0xFF, 0x72, 0x46, 0x34, 0x11, 0x00, 0xFF, 0x72, 0x46, 0x34, 0x11)
+		if len(words) != len(want) {
+			return fmt.Errorf("rerand34: %d words, want %d", len(words), len(want))
+		}
+		for i := range want {
+			if words[i] != want[i] {
+				return fmt.Errorf("rerand34: word %d = %#x, want %#x", i, words[i], want[i])
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown proof profile %q", profile)
+	}
+}
+
 var proofTestMACs = [][6]byte{
 	{0x00, 0x07, 0x29, 0x55, 0x35, 0x57},
 	{0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
@@ -69,18 +123,87 @@ func TestProof22MatchesReferencePayload(t *testing.T) {
 	}
 }
 
+// TestProof22MatchesRealDeviceCaptures pins the rerand22 payload to vectors
+// logged by real devices in zte_modem_tools#20 (the "local" MAC is the device
+// MAC from re_rand, the "remote" MAC is the client MAC).
+func TestProof22MatchesRealDeviceCaptures(t *testing.T) {
+	cases := []struct {
+		name      string
+		serverMac [6]byte
+		clientMac [6]byte
+		want      string
+	}{
+		{
+			name:      "voz188 log",
+			serverMac: [6]byte{0xE8, 0x43, 0x68, 0x1B, 0xF7, 0xE8},
+			clientMac: [6]byte{0x00, 0x07, 0x29, 0x55, 0x35, 0x57},
+			want:      "apjdapalapjdafpellanllelllbrllbnmlehllanlltnlluglllullfdllarllyflltnlluglllullfdllarllyf",
+		},
+		{
+			name:      "tamata50yahoo log",
+			serverMac: [6]byte{0xF8, 0x79, 0x28, 0x45, 0xE2, 0xF8},
+			clientMac: [6]byte{0xF8, 0x79, 0x28, 0x45, 0xE2, 0xF8},
+			want:      "apjdapalapjdafpellzgllldllsgllzkllzillzgllzgllldllsgllzkllzillzgllzgllldllsgllzkllzillzg",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := string(wordsToLE(buildProof22(tc.serverMac, tc.clientMac))); got != tc.want {
+				t.Errorf("payload =\n %q\nwant\n %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestProof34MatchesGoldenVector fixes the 34-word payload to its byte-for-byte
+// golden vector for the same MACs as the 22-word reference vector: header
+// [0, 1, 0, 9893], the raw device MAC, the client MAC twice and the fixed
+// 12-byte trailer.
+func TestProof34MatchesGoldenVector(t *testing.T) {
+	serverMac := [6]byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66}
+	clientMac := [6]byte{0x54, 0x32, 0x21, 0x12, 0x34, 0x45}
+	const wantHex = "000000000100000000000000a526000011000000220000003300000044000000550000006600000054000000320000002100000012000000340000004500000054000000320000002100000012000000340000004500000000000000ff0000007200000046000000340000001100000000000000ff00000072000000460000003400000011000000"
+	if got := hex.EncodeToString(wordsToLE(buildProof34(serverMac, clientMac))); got != wantHex {
+		t.Errorf("payload hex =\n %s\nwant\n %s", got, wantHex)
+	}
+}
+
 // TestProofWordMaps checks the two lookup tables directly: every header word
 // must decode to the value it was found for, and every MAC byte must have a
 // word that decodes back to that byte.
 func TestProofWordMaps(t *testing.T) {
-	for want, word := range map[uint32]uint32{0: proofHeaderWords[0], 1: proofHeaderWords[1], 5767: proofHeaderWords[2]} {
+	header, macWords := proofTables()
+	for want, word := range map[uint32]uint32{0: header[0], 1: header[1], 5767: header[2]} {
 		if got := powMod(word, 0x1687, 0x7561); got != want {
 			t.Errorf("header word %#x decodes to %d, want %d", word, got, want)
 		}
 	}
 	for b := 0; b < 256; b++ {
-		if got := byte(powMod(proofMacWords[b], 1, 5767)); got != byte(b) {
+		if got := byte(powMod(macWords[b], 1, 5767)); got != byte(b) {
 			t.Errorf("MAC word for byte %#x decodes to %#x", b, got)
+		}
+	}
+}
+
+// TestProofLayouts checks the complete layout (length, header, MAC groups and
+// trailer) of both profiles, in addition to the faithful device check in the
+// tests below.
+func TestProofLayouts(t *testing.T) {
+	builders := []struct {
+		profile string
+		build   func(server, client [6]byte) []uint32
+	}{
+		{ProofRerand22, buildProof22},
+		{ProofRerand34, buildProof34},
+	}
+	for _, b := range builders {
+		for _, serverMac := range proofTestMACs {
+			for _, clientMac := range proofTestMACs {
+				words := b.build(serverMac, clientMac)
+				if err := validateProofLayout(b.profile, words, serverMac, clientMac); err != nil {
+					t.Errorf("%s: %v", b.profile, err)
+				}
+			}
 		}
 	}
 }
@@ -152,11 +275,12 @@ func TestProofRejectsWrongMACs(t *testing.T) {
 // they are.
 func TestProofRejectsTamperedHeader(t *testing.T) {
 	serverMac, clientMac := proofTestMACs[0], proofTestMACs[1]
+	header, _ := proofTables()
 
 	// 22-word layout: a header word that decodes to 0 in place of the one
 	// that decodes to 1 makes the exponent 0*idx + 0 = 0.
 	words := buildProof22(serverMac, clientMac)
-	words[1] = proofHeaderWords[0]
+	words[1] = header[0]
 	payload := wordsToLE(words)
 	for idx := 0; idx < 60; idx++ {
 		if deviceCheckV3(payload, serverMac, clientMac, idx) {
@@ -173,4 +297,93 @@ func TestProofRejectsTamperedHeader(t *testing.T) {
 			t.Errorf("34-word payload with exponent %d accepted at key index %d", idx+1, idx)
 		}
 	}
+}
+
+// TestProofRejectsMalformedPayloads covers empty, short, odd-length, truncated
+// and extended payloads. The lenient device model can still accept a truncated
+// rerand22 payload because it only looks for a later client-MAC group, which
+// is why the complete-layout validation is asserted here as well.
+func TestProofRejectsMalformedPayloads(t *testing.T) {
+	serverMac, clientMac := proofTestMACs[0], proofTestMACs[1]
+	valid22 := wordsToLE(buildProof22(serverMac, clientMac))
+	valid34 := wordsToLE(buildProof34(serverMac, clientMac))
+
+	rawCases := []struct {
+		name    string
+		payload []byte
+	}{
+		{"empty", nil},
+		{"one byte", []byte{0x01}},
+		{"short header", []byte{0, 1, 0, 0}},
+		{"odd byte length", valid22[:len(valid22)-1]},
+		{"truncated 22 header", valid22[:8]},
+		{"truncated 22 to 10 words", valid22[:40]},
+		{"truncated 34 header", valid34[:8]},
+		{"truncated 34 to 10 words", valid34[:40]},
+		{"22 with extra byte", append(append([]byte{}, valid22...), 0x00)},
+	}
+	for _, tc := range rawCases {
+		if deviceCheckV3(tc.payload, serverMac, clientMac, 28) {
+			t.Errorf("%s: accepted by deviceCheckV3", tc.name)
+		}
+	}
+
+	// Complete-layout validation rejects payloads that are shorter or longer
+	// than the documented layout, independently of the lenient firmware model.
+	layoutCases := []struct {
+		name    string
+		profile string
+		words   []uint32
+	}{
+		{"22 missing last word", ProofRerand22, buildProof22(serverMac, clientMac)[:21]},
+		{"22 with extra word", ProofRerand22, append(buildProof22(serverMac, clientMac), 0)},
+		{"34 missing trailer word", ProofRerand34, buildProof34(serverMac, clientMac)[:33]},
+		{"34 with extra word", ProofRerand34, append(buildProof34(serverMac, clientMac), 0)},
+	}
+	for _, tc := range layoutCases {
+		if err := validateProofLayout(tc.profile, tc.words, serverMac, clientMac); err == nil {
+			t.Errorf("%s: accepted by validateProofLayout", tc.name)
+		}
+	}
+
+	// A truncated 22-word payload still passes the faithful firmware model
+	// (the first client-MAC copy is complete), demonstrating why the layout
+	// check above is needed.
+	truncated22 := buildProof22(serverMac, clientMac)[:21]
+	if !deviceCheckV3(wordsToLE(truncated22), serverMac, clientMac, 28) {
+		t.Log("note: truncated 22-word payload is already rejected by deviceCheckV3")
+	}
+}
+
+// TestPowMod checks powMod against math/big for ordinary and boundary inputs.
+func TestPowMod(t *testing.T) {
+	cases := []struct {
+		base, exp, mod uint32
+	}{
+		{0, 0, 1},
+		{0, 0, 2},
+		{0, 5, 7},
+		{2, 10, 1000},
+		{9, 5, 7},
+		{0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF},
+		{0xFFFFFFFF, 2, 0xFFFFFFFE},
+		{123456789, 987654321, 0x80000001},
+		{0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFF},
+	}
+	for _, tc := range cases {
+		want := new(big.Int).Exp(new(big.Int).SetUint64(uint64(tc.base)), new(big.Int).SetUint64(uint64(tc.exp)), new(big.Int).SetUint64(uint64(tc.mod)))
+		if got := powMod(tc.base, tc.exp, tc.mod); uint64(got) != want.Uint64() {
+			t.Errorf("powMod(%d, %d, %d) = %d, want %d", tc.base, tc.exp, tc.mod, got, want.Uint64())
+		}
+	}
+}
+
+// TestPowModPanicsOnZeroModulus documents the non-zero modulus constraint.
+func TestPowModPanicsOnZeroModulus(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("powMod with a zero modulus did not panic")
+		}
+	}()
+	_ = powMod(2, 3, 0)
 }

@@ -116,6 +116,11 @@ flow does not reach a shell:
   login with those credentials was rejected (`Access denied`), while the source MAC of the HTTP requests verified.
   So a MAC that works for `SendInfo` is not necessarily enough end-to-end; when in doubt pass `--mac` with the MAC
   the ONU sees as the request source.
+- **Intermediate responses are not end-to-end success.** HTTP 200 from `SendInfo` or `CheckLoginAuth` only means that
+  step succeeded; the device may still reject the temporary telnet login. A run is successful only when it prints
+  `telnet verified, temp factory telnet is open` (plus the permanent-telnet confirmation for `--telnet` /
+  `--telnet-restart`). A `telnet verification failed` error therefore means the webFac flow succeeded but the
+  granted credentials were not accepted.
 
 Tested on:
 

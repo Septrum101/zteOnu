@@ -1,6 +1,9 @@
 package factory
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"sync"
+)
 
 // V3 (re_rand) firmware proves the client MAC with a SendInfo payload made of
 // little-endian uint32 words. Two layouts are known to be accepted, and both
@@ -34,6 +37,9 @@ const proofAlphabet = "lmaoztebcdfghijknpqrsuvwxy"
 var proof34Trailer = []byte{0x00, 0xFF, 0x72, 0x46, 0x34, 0x11, 0x00, 0xFF, 0x72, 0x46, 0x34, 0x11}
 
 var (
+	// proofTablesOnce guards the lookup tables below. They are built on first
+	// use, so V1/V2 runs do not pay for the alphabet search.
+	proofTablesOnce sync.Once
 	// proofHeaderWords holds words that decode to 0, 1 and 5767. The 22-word
 	// header is [0, 1, 0, 5767] in decoded values, so it is built from
 	// proofHeaderWords[0], [1], [0] and [2].
@@ -42,22 +48,38 @@ var (
 	proofMacWords [256]uint32
 )
 
-func init() {
-	proofHeaderWords, proofMacWords = buildProofMaps()
+// proofTables returns the V3 lookup tables, building them on first use.
+func proofTables() ([3]uint32, [256]uint32) {
+	proofTablesOnce.Do(func() {
+		proofHeaderWords, proofMacWords = buildProofMaps()
+	})
+	return proofHeaderWords, proofMacWords
 }
 
-// powMod returns base^exp mod mod.
+// powMod returns base^exp mod mod for uint32 values.
+//
+// mod must be non-zero; powMod panics on a zero modulus. Intermediate products
+// are computed in uint64, so for every uint32 modulus they stay below 2^64 and
+// the result is exact (mod == 1 yields 0). base is reduced first, so callers
+// may pass any uint32 base.
 func powMod(base, exp, mod uint32) uint32 {
-	result := uint32(1)
-	b := base % mod
+	if mod == 0 {
+		panic("powMod: zero modulus")
+	}
+	if mod == 1 {
+		return 0
+	}
+	result := uint64(1)
+	b := uint64(base % mod)
+	m := uint64(mod)
 	for exp > 0 {
 		if exp&1 == 1 {
-			result = result * b % mod
+			result = result * b % m
 		}
-		b = b * b % mod
+		b = b * b % m
 		exp >>= 1
 	}
-	return result
+	return uint32(result)
 }
 
 // buildProofMaps finds the alphabet words the 22-word layout needs: the header
@@ -116,11 +138,12 @@ func buildProofMaps() ([3]uint32, [256]uint32) {
 // buildProof22 returns the rerand22 payload: header, device MAC, client MAC
 // and the client MAC again, the MAC bytes as words that decode to them.
 func buildProof22(serverMac, clientMac [6]byte) []uint32 {
+	header, macWords := proofTables()
 	words := make([]uint32, 0, 22)
-	words = append(words, proofHeaderWords[0], proofHeaderWords[1], proofHeaderWords[0], proofHeaderWords[2])
+	words = append(words, header[0], header[1], header[0], header[2])
 	for _, mac := range [][6]byte{serverMac, clientMac, clientMac} {
 		for _, b := range mac {
-			words = append(words, proofMacWords[b])
+			words = append(words, macWords[b])
 		}
 	}
 	return words
