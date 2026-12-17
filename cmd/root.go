@@ -25,11 +25,11 @@ var (
 	proof         string
 
 	rootCmd = &cobra.Command{
-		Use: "zteOnu",
-		Run: func(cmd *cobra.Command, args []string) {
-			if err := run(); err != nil {
-				fmt.Println(err)
-			}
+		Use:           "zteOnu",
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return run()
 		},
 	}
 )
