@@ -3,6 +3,7 @@ package factory
 import (
 	"bytes"
 	"fmt"
+	"math/rand"
 )
 
 // Device-side SendInfo verification, reversed from the webFacCheckClientInfo
@@ -24,6 +25,19 @@ import (
 const (
 	mod = 0x9E9     // 2537
 	exp = 0x4F8 - 1 // 1271 (the VM counter counts down from 0x4f8 to 1)
+
+	// fixedKeyExp is the fixed encoding exponent used by the M branch. It is
+	// the modular inverse of exp modulo phi(mod), so power(powMod(b, fixedKeyExp,
+	// mod)) == b for every byte b.
+	fixedKeyExp = 0x17 // 23
+)
+
+// macConstA and macConstB are the two fixed 6-byte segments placed after the
+// client MAC in the M branch SendInfo sequence (qqiu13/Zte_Onu_go), followed
+// by six random bytes.
+var (
+	macConstA = [6]byte{0x00, 0xFF, 0x72, 0x46, 0x34, 0x21}
+	macConstB = [6]byte{0x00, 0xFF, 0x72, 0x46, 0x34, 0x11}
 )
 
 // power returns w^exp mod mod, equivalent to the device VM's multiply loop.
@@ -75,10 +89,15 @@ func MacToMagicBytes(mac [6]byte) []byte {
 
 // verifyPayload replicates the device-side check: split the payload into
 // 4-byte groups, apply power() to each, group the resulting bytes by 6, and
-// report whether any group equals mac.
+// report whether any group equals mac. It works for each non-RSA SendInfo
+// payload size (12 words for V2 magic, 24 words for the M branch).
 func verifyPayload(payload []byte, mac [6]byte) bool {
-	var bb [12]byte
-	for k := range 12 {
+	words := (len(payload) + 3) / 4
+	if words == 0 {
+		return false
+	}
+	bb := make([]byte, words)
+	for k := range words {
 		var w uint32
 		for i := range 4 {
 			if idx := 4*k + i; idx < len(payload) {
@@ -87,10 +106,30 @@ func verifyPayload(payload []byte, mac [6]byte) bool {
 		}
 		bb[k] = power(w)
 	}
-	for i := range 12 / 6 {
+	for i := 0; i < words/6; i++ {
 		if bytes.Equal(bb[6*i:6*i+6], mac[:]) {
 			return true
 		}
 	}
 	return false
+}
+
+// buildMIPSSendInfo builds the M branch ("mipsrand=") SendInfo command. It has
+// no RSA header: the 24-byte sequence (client MAC, macConstA, macConstB and six
+// random bytes) is encoded one byte per word with the fixed (fixedKeyExp, mod)
+// pair, giving 24 little-endian uint32 words ("info=24").
+func buildMIPSSendInfo(clientMac [6]byte, rnd *rand.Rand) []byte {
+	data := make([]byte, 0, 24)
+	data = append(data, clientMac[:]...)
+	data = append(data, macConstA[:]...)
+	data = append(data, macConstB[:]...)
+	for range 6 {
+		data = append(data, byte(rnd.Intn(256)))
+	}
+	words := make([]uint32, 0, len(data))
+	for _, b := range data {
+		words = append(words, powMod(uint32(b), fixedKeyExp, mod))
+	}
+	command := append([]byte(fmt.Sprintf("SendInfo.gch?info=%d|", len(words))), wordsToLE(words)...)
+	return command
 }

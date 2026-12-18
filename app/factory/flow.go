@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/url"
 	"strconv"
 	"strings"
@@ -62,12 +63,27 @@ func (f *Factory) sendSq() (uint8, error) {
 	}
 
 	// V2: newrand=N (2022 firmware)
-	if strings.Contains(bodyStr, "newrand") {
-		newRand, _ := strconv.Atoi(strings.ReplaceAll(bodyStr, "newrand=", ""))
+	if strings.Contains(bodyStr, "newrand=") {
+		newRand, ok := tokenValue(bodyStr, "newrand=")
+		if !ok {
+			return 0, fmt.Errorf("malformed newrand response: %q", bodyStr)
+		}
 		if f.key, err = getKeyPool(VersionV2, r, newRand); err != nil {
 			return 0, err
 		}
 		return VersionV2, nil
+	}
+
+	// M: mipsrand=N (MIPS branch)
+	if strings.Contains(bodyStr, "mipsrand=") {
+		mipsRand, ok := tokenValue(bodyStr, "mipsrand=")
+		if !ok {
+			return 0, fmt.Errorf("malformed mipsrand response: %q", bodyStr)
+		}
+		if f.key, err = getKeyPool(VersionM, r, mipsRand); err != nil {
+			return 0, err
+		}
+		return VersionM, nil
 	}
 
 	// V1: empty response (legacy firmware)
@@ -79,6 +95,33 @@ func (f *Factory) sendSq() (uint8, error) {
 	}
 
 	return 0, fmt.Errorf("unknown response format: %s", bodyStr)
+}
+
+// tokenValue parses the first decimal integer that follows token in body. The
+// reference implementations use a leading-integer scan (not strconv.Atoi on
+// the whole remainder) so trailing bytes after the number do not break it.
+func tokenValue(body, token string) (int, bool) {
+	idx := strings.Index(body, token)
+	if idx < 0 {
+		return 0, false
+	}
+	s := strings.TrimLeft(body[idx+len(token):], " \t\r\n")
+	start := 0
+	if start < len(s) && (s[start] == '+' || s[start] == '-') {
+		start++
+	}
+	digits := start
+	for digits < len(s) && s[digits] >= '0' && s[digits] <= '9' {
+		digits++
+	}
+	if digits == start {
+		return 0, false
+	}
+	v, err := strconv.Atoi(s[:digits])
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
 
 // parseReRandResponse handles the re_rand=N&M&<mac> reply of the V3
@@ -128,7 +171,18 @@ func (f *Factory) checkLoginAuthVersion(version string, extraAmp bool) error {
 	} else {
 		command = fmt.Sprintf("CheckLoginAuth.gch?user=%s&pass=%s", f.user, f.passwd)
 	}
+	return f.postCheckLoginAuth(command)
+}
 
+// checkLoginAuthM sends the M branch CheckLoginAuth command in the reference
+// format (qqiu13/Zte_Onu_go): the client millisecond timestamp comes before
+// the version parameter and the default version is 76.
+func (f *Factory) checkLoginAuthM(ms int) error {
+	command := fmt.Sprintf("CheckLoginAuth.gch?time%d&version76&user=%s&pass=%s", ms, f.user, f.passwd)
+	return f.postCheckLoginAuth(command)
+}
+
+func (f *Factory) postCheckLoginAuth(command string) error {
 	payload, err := crypto.ECBEncrypt([]byte(command), f.key)
 	if err != nil {
 		return err
@@ -210,8 +264,32 @@ func (f *Factory) sendInfoV3(clientMac [6]byte) error {
 	return nil
 }
 
-func (f *Factory) factoryMode() (user string, pass string, err error) {
+// sendInfoM sends the SendInfo command for the M (mipsrand) branch: 24 words
+// built by buildMIPSSendInfo, without an RSA header.
+func (f *Factory) sendInfoM(clientMac [6]byte, rnd *rand.Rand) error {
+	command := buildMIPSSendInfo(clientMac, rnd)
+	encrypted, err := crypto.ECBEncrypt(command, f.key)
+	if err != nil {
+		return err
+	}
+
+	resp, err := f.cli.R().SetBody(encrypted).Post("webFacEntry")
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode() != 200 {
+		return fmt.Errorf("sendInfoM failed: %d", resp.StatusCode())
+	}
+	return nil
+}
+
+func (f *Factory) factoryMode(ver uint8, ms int) (user string, pass string, err error) {
 	command := "FactoryMode.gch?mode=2&user=notused"
+	if ver == VersionM {
+		// The M branch follows the reference command format with the client
+		// millisecond timestamp before mode.
+		command = fmt.Sprintf("FactoryMode.gch?time%d&mode=2&user=notused", ms)
+	}
 
 	payload, err := crypto.ECBEncrypt([]byte(command), f.key)
 	if err != nil {
@@ -266,6 +344,7 @@ func (f *Factory) handle(mac *[6]byte) (tlUser string, tlPass string, err error)
 	}
 	fmt.Printf("ok (version %d)\n", ver)
 
+	var ms int
 	fmt.Print("step [3] check login auth: ")
 	switch ver {
 	case VersionV1:
@@ -297,11 +376,24 @@ func (f *Factory) handle(mac *[6]byte) (tlUser string, tlPass string, err error)
 				return
 			}
 		}
+	case VersionM:
+		if mac == nil {
+			err = errors.New("device requires a client MAC (SendInfo M)")
+			return
+		}
+		rnd := rand.New(rand.NewSource(time.Now().UnixNano()))
+		ms = int(time.Now().UnixMilli()) & 0x7FFFFFFF
+		if err = f.sendInfoM(*mac, rnd); err != nil {
+			return
+		}
+		if err = f.checkLoginAuthM(ms); err != nil {
+			return
+		}
 	}
 	fmt.Println("ok")
 
 	fmt.Print("step [4] enter factory mode: ")
-	tlUser, tlPass, err = f.factoryMode()
+	tlUser, tlPass, err = f.factoryMode(ver, ms)
 	if err != nil {
 		fmt.Println("fail")
 		return

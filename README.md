@@ -56,18 +56,20 @@ writes the same permanent settings but applies them by rebooting the device; the
 
 ## Supported Protocol Versions
 
-The tool supports three webFac protocol versions:
+The tool supports four webFac protocol branches:
 
 | Version | Firmware   | Response Format      | Key Pool          | Client MAC Required |
 |---------|------------|----------------------|-------------------|---------------------|
 | V1      | Legacy     | (empty)              | `AesKeyPool`      | No                  |
 | V2      | 2022       | `newrand=N`          | `AesKeyPoolNew`   | Yes (`SendInfo`)    |
-| V3      | 2024-2026  | `re_rand=N&M&<mac>` | `AesKeyPool2025`  | Yes (`SendInfo`)    |
+| V3      | 2024-2026  | `re_rand=N&M&<mac>`  | `AesKeyPool2025`  | Yes (`SendInfo`)    |
+| M       | MIPS       | `mipsrand=N`         | `AesKeyPoolM`     | Yes (`SendInfo`)    |
 
 **Version negotiation:** The tool sends `SendSq.gch?rand=N` and determines the protocol version from the response format:
 - Empty response → V1
 - Response contains `newrand=` → V2
 - Response contains `re_rand=` → V3
+- Response contains `mipsrand=` → M
 
 **V3 (2024-2026):** Returns the server MAC in the `re_rand` response. The key index is derived as:
 ```
@@ -93,6 +95,15 @@ ZXHN G7606V6 (China Unicom, V3.0.5P1T2, hardware V3.0, XGPON), where `SendInfo` 
 login, so if one layout is rejected it is worth trying the other. Earlier builds sent a 23-word payload that only the
 replicated offline check accepted; real firmware closed the connection at `SendInfo`, so it has been replaced by
 these two layouts.
+
+**M (MIPS):** Recognized by the `mipsrand=N` response and using `AesKeyPoolM` (the `kgB` pool from
+[qqiu13/Zte_Onu_go](https://github.com/qqiu13/Zte_Onu_go)) with the same key-index formula as V3. The `SendInfo`
+payload is 24 little-endian `uint32` words (`info=24`): the client MAC, two fixed 6-byte segments
+`00FF72463421` and `00FF72463411` in that order, and six random bytes, each encoded as `byte^23 mod 2537`
+(fixed exponent `0x17` and modulus `0x9E9`). `CheckLoginAuth` and `FactoryMode` for this branch carry a client
+millisecond timestamp (`time...`) before `version76` / `mode`. The `MIPS` label is inferred from the `mipsrand=` token
+name. **M is not confirmed on hardware**; it was ported from the reference implementation and verified only against the
+replicated offline check.
 
 ## Firmware caveats (V3)
 
