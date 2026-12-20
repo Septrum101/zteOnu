@@ -27,8 +27,10 @@ var (
 	rootCmd = &cobra.Command{
 		Use:           "zteOnu",
 		SilenceErrors: true,
-		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Flag errors never get here and still print the usage; an error
+			// from run() is not a usage problem.
+			cmd.SilenceUsage = true
 			return run()
 		},
 	}

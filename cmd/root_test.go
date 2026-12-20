@@ -104,8 +104,8 @@ func runCLI(t *testing.T, bin string, args ...string) (string, int) {
 }
 
 // TestCLIInvalidProofExitsNonZero builds the actual binary and checks that a
-// failing run exits with a non-zero status while printing the error. This is
-// the regression test for the old Run handler that
+// failing run exits with a non-zero status while printing the error, and
+// without the usage. This is the regression test for the old Run handler that
 // printed errors but left the process exit status at zero.
 func TestCLIInvalidProofExitsNonZero(t *testing.T) {
 	bin := buildCLI(t)
@@ -116,5 +116,23 @@ func TestCLIInvalidProofExitsNonZero(t *testing.T) {
 	}
 	if !strings.Contains(out, "unknown proof profile") {
 		t.Errorf("output does not mention the invalid proof profile:\n%s", out)
+	}
+	if strings.Contains(out, "Usage:") {
+		t.Errorf("a runtime error prints the usage:\n%s", out)
+	}
+}
+
+// TestCLIFlagErrorShowsUsage checks that a mistyped flag is reported together
+// with the usage. SilenceUsage is only set once RunE starts, so flag errors
+// keep the usage while an error from run() does not print it.
+func TestCLIFlagErrorShowsUsage(t *testing.T) {
+	bin := buildCLI(t)
+
+	out, code := runCLI(t, bin, "--telnt")
+	if code == 0 {
+		t.Fatalf("binary exited with status 0 for an unknown flag; output:\n%s", out)
+	}
+	if !strings.Contains(out, "unknown flag: --telnt") || !strings.Contains(out, "Usage:") {
+		t.Errorf("output does not show the error and the usage:\n%s", out)
 	}
 }
