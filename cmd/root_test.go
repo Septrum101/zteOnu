@@ -5,21 +5,28 @@ import (
 	"errors"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/septrum101/zteOnu/app/factory"
 )
+
+// offlineArgs points the tool at a closed loopback port. The tests that
+// expect run() to fail on its flags then cannot reach an ONU at the default
+// address if that validation ever moves behind the first request.
+var offlineArgs = []string{"--ip", "127.0.0.1", "--port", "1"}
 
 // resetCLI restores the package-level flag values and Cobra args changed by a
 // test that calls Execute.
 func resetCLI(t *testing.T) {
 	t.Helper()
+	oldIP, oldPort := ip, port
+	oldTelnet, oldTelnetRestart, oldProof := telnet, telnetRestart, proof
+	oldSilenceUsage := rootCmd.SilenceUsage
 	t.Cleanup(func() {
-		telnet = false
-		telnetRestart = false
-		proof = factory.ProofRerand22
+		ip, port = oldIP, oldPort
+		telnet, telnetRestart, proof = oldTelnet, oldTelnetRestart, oldProof
+		rootCmd.SilenceUsage = oldSilenceUsage
 		rootCmd.SetArgs([]string{})
 	})
 }
@@ -28,7 +35,7 @@ func resetCLI(t *testing.T) {
 // reported as an error from Execute instead of being swallowed by the command.
 func TestInvalidProofProfileReturnsError(t *testing.T) {
 	resetCLI(t)
-	rootCmd.SetArgs([]string{"--proof", "bogus"})
+	rootCmd.SetArgs(append([]string{"--proof", "bogus"}, offlineArgs...))
 
 	err := Execute()
 	if err == nil || !strings.Contains(err.Error(), "unknown proof profile") {
@@ -40,7 +47,7 @@ func TestInvalidProofProfileReturnsError(t *testing.T) {
 // returned to Cobra as well.
 func TestMutuallyExclusiveTelnetFlags(t *testing.T) {
 	resetCLI(t)
-	rootCmd.SetArgs([]string{"--telnet", "--telnet-restart"})
+	rootCmd.SetArgs(append([]string{"--telnet", "--telnet-restart"}, offlineArgs...))
 
 	err := Execute()
 	if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
@@ -48,11 +55,10 @@ func TestMutuallyExclusiveTelnetFlags(t *testing.T) {
 	}
 }
 
-// TestCLIInvalidProofExitsNonZero builds the actual binary and checks that a
-// failing run exits with a non-zero status while printing the error. This is
-// the regression test for the old Run handler that printed errors but left the
-// process exit status at zero.
-func TestCLIInvalidProofExitsNonZero(t *testing.T) {
+// buildCLI compiles the real CLI into a temporary directory and returns its
+// path.
+func buildCLI(t *testing.T) string {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("builds the CLI binary")
 	}
@@ -61,7 +67,13 @@ func TestCLIInvalidProofExitsNonZero(t *testing.T) {
 		t.Skip("go tool not available")
 	}
 
-	bin := filepath.Join(t.TempDir(), "zteonu-test")
+	// Windows only starts an executable whose name carries a PATHEXT
+	// extension such as .exe.
+	exe := "zteonu-test"
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	bin := filepath.Join(t.TempDir(), exe)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
@@ -70,17 +82,39 @@ func TestCLIInvalidProofExitsNonZero(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
+	return bin
+}
 
-	run := exec.CommandContext(ctx, bin, "--proof", "bogus")
-	out, err := run.CombinedOutput()
+// runCLI runs the built binary with args and returns its combined output and
+// exit status, 0 when the process succeeded.
+func runCLI(t *testing.T, bin string, args ...string) (string, int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	out, err := exec.CommandContext(ctx, bin, args...).CombinedOutput()
 	if err == nil {
-		t.Fatalf("binary exited with status 0 for --proof bogus; output:\n%s", out)
+		return string(out), 0
 	}
 	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) || exitErr.ExitCode() == 0 {
-		t.Fatalf("binary error = %v, want a non-zero exit code; output:\n%s", err, out)
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("running the CLI: %v\n%s", err, out)
 	}
-	if !strings.Contains(string(out), "unknown proof profile") {
+	return string(out), exitErr.ExitCode()
+}
+
+// TestCLIInvalidProofExitsNonZero builds the actual binary and checks that a
+// failing run exits with a non-zero status while printing the error. This is
+// the regression test for the old Run handler that
+// printed errors but left the process exit status at zero.
+func TestCLIInvalidProofExitsNonZero(t *testing.T) {
+	bin := buildCLI(t)
+
+	out, code := runCLI(t, bin, append([]string{"--proof", "bogus"}, offlineArgs...)...)
+	if code == 0 {
+		t.Fatalf("binary exited with status 0 for --proof bogus; output:\n%s", out)
+	}
+	if !strings.Contains(out, "unknown proof profile") {
 		t.Errorf("output does not mention the invalid proof profile:\n%s", out)
 	}
 }
