@@ -89,8 +89,8 @@ func MacToMagicBytes(mac [6]byte) []byte {
 
 // verifyPayload replicates the device-side check: split the payload into
 // 4-byte groups, apply power() to each, group the resulting bytes by 6, and
-// report whether any group equals mac. It works for each non-RSA SendInfo
-// payload size (12 words for V2 magic, 24 words for the M branch).
+// report whether any group equals mac. It handles both payload sizes (12 words
+// for V2 magic, 24 words for the M branch).
 func verifyPayload(payload []byte, mac [6]byte) bool {
 	words := (len(payload) + 3) / 4
 	if words == 0 {
@@ -114,10 +114,10 @@ func verifyPayload(payload []byte, mac [6]byte) bool {
 	return false
 }
 
-// buildMIPSSendInfo builds the M branch ("mipsrand=") SendInfo command. It has
-// no RSA header: the 24-byte sequence (client MAC, macConstA, macConstB and six
-// random bytes) is encoded one byte per word with the fixed (fixedKeyExp, mod)
-// pair, giving 24 little-endian uint32 words ("info=24").
+// buildMIPSSendInfo builds the M branch ("mipsrand=") SendInfo command. The
+// 24-byte sequence (client MAC, macConstA, macConstB and six random bytes) is
+// encoded one byte per word with the fixed (fixedKeyExp, mod) pair, giving 24
+// little-endian uint32 words ("info=24").
 func buildMIPSSendInfo(clientMac [6]byte, rnd *rand.Rand) []byte {
 	data := make([]byte, 0, 24)
 	data = append(data, clientMac[:]...)

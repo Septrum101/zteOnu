@@ -332,6 +332,35 @@ func TestHandleMalformedReRand(t *testing.T) {
 	}
 }
 
+// TestHandleMalformedNewRand tests the error paths of the newrand branch.
+func TestHandleMalformedNewRand(t *testing.T) {
+	clientMac := [6]byte{0x00, 0x07, 0x29, 0x55, 0x35, 0x57}
+	cases := []struct {
+		name    string
+		sqReply []byte
+		wantErr string
+	}{
+		{"empty value", []byte("newrand="), "malformed newrand response"},
+		{"non-numeric rand", []byte("newrand=abc"), "malformed newrand response"},
+		{"rand above 59", []byte("newrand=99"), "out of range"},
+		{"negative rand", []byte("newrand=-1"), "out of range"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, cmds := startFakeONU(t, VersionV2, 0, tc.sqReply, 0)
+
+			_, _, err := runFlow(t, srv, clientMac)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("handle error = %v, want it to mention %q", err, tc.wantErr)
+			}
+			if len(*cmds) != 0 {
+				t.Errorf("the flow went past SendSq and sent %q", *cmds)
+			}
+		})
+	}
+}
+
 // TestHandleMalformedMipsRand tests the error paths of the mipsrand branch.
 func TestHandleMalformedMipsRand(t *testing.T) {
 	clientMac := [6]byte{0x00, 0x07, 0x29, 0x55, 0x35, 0x57}

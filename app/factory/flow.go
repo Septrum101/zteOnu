@@ -265,7 +265,7 @@ func (f *Factory) sendInfoV3(clientMac [6]byte) error {
 }
 
 // sendInfoM sends the SendInfo command for the M (mipsrand) branch: 24 words
-// built by buildMIPSSendInfo, without an RSA header.
+// built by buildMIPSSendInfo.
 func (f *Factory) sendInfoM(clientMac [6]byte, rnd *rand.Rand) error {
 	command := buildMIPSSendInfo(clientMac, rnd)
 	encrypted, err := crypto.ECBEncrypt(command, f.key)

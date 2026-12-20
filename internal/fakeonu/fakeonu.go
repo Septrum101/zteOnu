@@ -31,10 +31,10 @@ const (
 type Options struct {
 	// Version is the webFac protocol version the device negotiates.
 	Version uint8
-	// ServerRand is the device rand for V2/V3 key derivation.
+	// ServerRand is the device rand for V2/V3/M key derivation.
 	ServerRand int
 	// SqReply is the body returned for SendSq.gch?rand=... (empty for V1,
-	// "newrand=N" for V2, "re_rand=N&M&<mac>" for V3).
+	// "newrand=N" for V2, "re_rand=N&M&<mac>" for V3, "mipsrand=N" for M).
 	SqReply []byte
 	// AuthRejects is how many CheckLoginAuth requests to answer with 401
 	// before accepting one.
@@ -176,6 +176,8 @@ func deriveKey(version uint8, r, newR int) ([]byte, error) {
 		pool = factory.AesKeyPoolNew
 	case factory.VersionV3:
 		pool = factory.AesKeyPool2025
+	case factory.VersionM:
+		pool = factory.AesKeyPoolM
 	default:
 		return nil, fmt.Errorf("unknown protocol version %d", version)
 	}

@@ -194,6 +194,14 @@ func TestBuildMIPSSendInfo(t *testing.T) {
 	}
 }
 
+// TestVerifyPayloadEmpty checks that verifyPayload rejects an empty payload
+// without indexing into it.
+func TestVerifyPayloadEmpty(t *testing.T) {
+	if verifyPayload(nil, [6]byte{}) {
+		t.Error("verifyPayload(nil, ...) = true, want false")
+	}
+}
+
 // TestGetKeyPoolMDerivation verifies that the M branch uses the kgB pool from
 // qqiu13/Zte_Onu_go and the same seed formula as V2/V3.
 func TestGetKeyPoolMDerivation(t *testing.T) {
