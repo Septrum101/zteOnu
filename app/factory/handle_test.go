@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -269,6 +270,39 @@ func TestHandleV3UnknownProof(t *testing.T) {
 	}
 }
 
+// TestHandleM runs the flow against an M branch ("mipsrand=") device: the
+// kgB pool supplies the key, SendInfo uses the 24-word fixed-exponent layout,
+// and CheckLoginAuth/FactoryMode carry the reference time parameter and
+// version 76.
+func TestHandleM(t *testing.T) {
+	clientMac := [6]byte{0x00, 0x07, 0x29, 0x55, 0x35, 0x57}
+	sqReply := []byte("mipsrand=42")
+
+	srv, cmds := startFakeONU(t, VersionM, 42, sqReply, 0)
+	user, pass, err := runFlow(t, srv, clientMac)
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if user != "telecom" || pass != "temp1234" {
+		t.Errorf("credentials = %q/%q, want telecom/temp1234", user, pass)
+	}
+	got := *cmds
+	if len(got) != 3 {
+		t.Fatalf("got %d commands, want 3: %q", len(got), got)
+	}
+	if !strings.HasPrefix(got[0], "SendInfo.gch?info=24|") {
+		t.Errorf("M SendInfo command = %q, want info=24 prefix", got[0])
+	}
+	authRe := regexp.MustCompile(`^CheckLoginAuth\.gch\?time\d+&version76&user=` + regexp.QuoteMeta(testUser) + `&pass=` + regexp.QuoteMeta(testPass) + `$`)
+	if !authRe.MatchString(got[1]) {
+		t.Errorf("M CheckLoginAuth command = %q, want time+version76 format", got[1])
+	}
+	modeRe := regexp.MustCompile(`^FactoryMode\.gch\?time\d+&mode=2&user=notused$`)
+	if !modeRe.MatchString(got[2]) {
+		t.Errorf("M FactoryMode command = %q, want time+mode format", got[2])
+	}
+}
+
 // TestHandleMalformedReRand tests that a re_rand reply the tool cannot use
 // stops the flow at SendSq with a readable error, instead of being reported
 // as a successful negotiation and failing later on an empty key.
@@ -286,6 +320,62 @@ func TestHandleMalformedReRand(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, cmds := startFakeONU(t, VersionV3, 42, tc.sqReply, 0)
+
+			_, _, err := runFlow(t, srv, clientMac)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("handle error = %v, want it to mention %q", err, tc.wantErr)
+			}
+			if len(*cmds) != 0 {
+				t.Errorf("the flow went past SendSq and sent %q", *cmds)
+			}
+		})
+	}
+}
+
+// TestHandleMalformedNewRand tests the error paths of the newrand branch.
+func TestHandleMalformedNewRand(t *testing.T) {
+	clientMac := [6]byte{0x00, 0x07, 0x29, 0x55, 0x35, 0x57}
+	cases := []struct {
+		name    string
+		sqReply []byte
+		wantErr string
+	}{
+		{"empty value", []byte("newrand="), "malformed newrand response"},
+		{"non-numeric rand", []byte("newrand=abc"), "malformed newrand response"},
+		{"rand above 59", []byte("newrand=99"), "out of range"},
+		{"negative rand", []byte("newrand=-1"), "out of range"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, cmds := startFakeONU(t, VersionV2, 0, tc.sqReply, 0)
+
+			_, _, err := runFlow(t, srv, clientMac)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("handle error = %v, want it to mention %q", err, tc.wantErr)
+			}
+			if len(*cmds) != 0 {
+				t.Errorf("the flow went past SendSq and sent %q", *cmds)
+			}
+		})
+	}
+}
+
+// TestHandleMalformedMipsRand tests the error paths of the mipsrand branch.
+func TestHandleMalformedMipsRand(t *testing.T) {
+	clientMac := [6]byte{0x00, 0x07, 0x29, 0x55, 0x35, 0x57}
+	cases := []struct {
+		name    string
+		sqReply []byte
+		wantErr string
+	}{
+		{"non-numeric rand", []byte("mipsrand=abc"), "malformed mipsrand response"},
+		{"rand out of range", []byte("mipsrand=99"), "out of range"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, cmds := startFakeONU(t, VersionM, 0, tc.sqReply, 0)
 
 			_, _, err := runFlow(t, srv, clientMac)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {

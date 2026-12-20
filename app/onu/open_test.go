@@ -46,7 +46,7 @@ func openTemp(dev *fakeonu.Device, proof string) (*telnet.Telnet, string, string
 }
 
 // TestOpenTempTelnetProfiles runs the whole HTTP + telnet flow against a fake
-// ONU for V1, V2 and both V3 proof profiles, checking the credentials, the
+// ONU for V1, V2, M and both V3 proof profiles, checking the credentials, the
 // layout selected for SendInfo and that the factory mode command is reached.
 func TestOpenTempTelnetProfiles(t *testing.T) {
 	cases := []struct {
@@ -57,6 +57,7 @@ func TestOpenTempTelnetProfiles(t *testing.T) {
 	}{
 		{"V1 legacy", fakeonu.Options{Version: factory.VersionV1}, "", ""},
 		{"V2", fakeonu.Options{Version: factory.VersionV2, ServerRand: 42, SqReply: []byte("newrand=42")}, "", "SendInfo.gch?info=12|"},
+		{"M", fakeonu.Options{Version: factory.VersionM, ServerRand: 42, SqReply: []byte("mipsrand=42")}, "", "SendInfo.gch?info=24|"},
 		{"V3 default proof", fakeonu.Options{Version: factory.VersionV3, ServerRand: 42, SqReply: v3Reply()}, "", "SendInfo.gch?info=22|"},
 		{"V3 rerand22", fakeonu.Options{Version: factory.VersionV3, ServerRand: 42, SqReply: v3Reply()}, factory.ProofRerand22, "SendInfo.gch?info=22|"},
 		{"V3 rerand34", fakeonu.Options{Version: factory.VersionV3, ServerRand: 42, SqReply: v3Reply()}, factory.ProofRerand34, "SendInfo.gch?info=34|"},
