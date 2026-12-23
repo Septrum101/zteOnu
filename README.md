@@ -132,6 +132,12 @@ flow does not reach a shell:
   `telnet verified, temp factory telnet is open` (plus the permanent-telnet confirmation for `--telnet` /
   `--telnet-restart`). A `telnet verification failed` error therefore means the webFac flow succeeded but the
   granted credentials were not accepted.
+- **`--telnet` / `--telnet-restart` (`sendcmd set TelnetCfg`) can be silently ignored on customized firmware.**
+  Verified on ZXHN G7615-C (China Unicom, V2.0.5P1T10 / Main V2.0.5P1N52, `vid=117`): `cspd` `dbDebugCmd` drops
+  `set TelnetCfg` in a hardcoded check, while `sendcmd` swallows the status and exits 0 with no error text.
+  `modifyDB()` now reads `TelnetCfg` back after `DB save` and returns an error if `Lan_Enable` is still not `1`,
+  instead of printing `Permanent Telnet succeed` and rebooting into a closed port. For such devices, a verified
+  offline config-container re-pack method is provided under [`contrib/unicom-telnet-persist/`](contrib/unicom-telnet-persist/).
 
 Tested on:
 
@@ -139,6 +145,7 @@ Tested on:
 |-------|----------|------------|------------|-------|
 | ZXHN F7615UV3b-E-C | China Unicom, 2025-01 (Linux 5.4.196) | OK (temp + permanent telnet) | OK (temp telnet) | sticker `user` accepted by `CheckLoginAuth` |
 | ZXHN G7606V6 | V3.0.5P1T2 (hardware V3.0, XGPON) | OK (`SendInfo` HTTP 200) | not tested | `version61` -> 503; valid web accounts rejected |
+| ZXHN G7615-C (`vid=117`) | China Unicom V2.0.5P1T10 (Main `V2.0.5P1N52`, 2026-10 build) | not tested | OK (temp telnet) | `sendcmd set TelnetCfg` silently dropped by `cspd`; persistent telnet achieved and reboot-verified via config container (`contrib/unicom-telnet-persist/`); `InitSecLvl=3` required for unrestricted shell |
 
 ## Notes on the client MAC
 
