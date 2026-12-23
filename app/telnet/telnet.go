@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,13 @@ const (
 	dialAttempts   = 5
 	dialInterval   = 1 * time.Second
 	readTimeout    = 10 * time.Second
+
+	// loginTimeout is the per-prompt budget during login. Some telnetd builds
+	// (observed on China Unicom G7615-C, firmware V2.0.5P1T10 / vid=117) send
+	// IAC negotiation and a short banner ("G7615\r\n") immediately, then take
+	// roughly 8 seconds before printing "Login:". A 10s budget leaves very
+	// little headroom on slow or NATed paths, so login gets its own 15s budget.
+	loginTimeout = 15 * time.Second
 
 	// The device only starts the actual shutdown a while after the reboot
 	// command returns, so the connection must be held open until the device
@@ -87,13 +95,13 @@ func (t *Telnet) Solidify() error {
 
 func (t *Telnet) loginTelnet() error {
 	// "ogin:"/"sername:" cover both the "Login:" and "Username:" spellings
-	if err := t.waitFor(readTimeout, "ogin:", "sername:"); err != nil {
+	if err := t.waitFor(loginTimeout, "ogin:", "sername:"); err != nil {
 		return fmt.Errorf("no login prompt: %w", err)
 	}
 	if err := t.sendCmd(t.user); err != nil {
 		return err
 	}
-	if err := t.waitFor(readTimeout, "assword:"); err != nil {
+	if err := t.waitFor(loginTimeout, "assword:"); err != nil {
 		return fmt.Errorf("no password prompt: %w", err)
 	}
 	if err := t.sendCmd(t.pass); err != nil {
@@ -102,11 +110,15 @@ func (t *Telnet) loginTelnet() error {
 	// A rejected login either re-prompts for the username or prints an error
 	// and drops the connection, so waiting for the shell prompt is also the
 	// login check.
-	if err := t.waitFor(readTimeout, shellPrompts...); err != nil {
+	if err := t.waitFor(loginTimeout, shellPrompts...); err != nil {
 		return fmt.Errorf("login failed: %w", err)
 	}
 	return nil
 }
+
+// lanEnableValRe matches the Lan_Enable DM entry in `sendcmd 1 DB p TelnetCfg`
+// XML output (e.g. `<DM name="Lan_Enable" val="1"/>`).
+var lanEnableValRe = regexp.MustCompile(`name\s*=\s*"Lan_Enable"\s+val\s*=\s*"([^"]*)"`)
 
 func (t *Telnet) modifyDB() error {
 	// set DB data
@@ -136,6 +148,30 @@ func (t *Telnet) modifyDB() error {
 		}
 	}
 
+	return t.verifyTelnetCfgSaved()
+}
+
+// verifyTelnetCfgSaved reads TelnetCfg back to catch firmwares where cspd
+// silently drops `sendcmd 1 DB set TelnetCfg` (verified on China Unicom G7615-C:
+// dbDebugCmd discards `set` + `TelnetCfg`, and `sendcmd` exits with 0 and no
+// error text, so the shell prompt alone cannot prove the write succeeded).
+//
+// Only an explicit Lan_Enable value other than "1" is treated as failure, so
+// firmwares with non-XML DB dump formats keep their previous behaviour.
+func (t *Telnet) verifyTelnetCfgSaved() error {
+	out, err := t.runOutput("sendcmd 1 DB p TelnetCfg", readTimeout)
+	if err != nil {
+		// Read-back itself failed (e.g. timeout on an unusual firmware): do not
+		// block existing behaviour when there is no positive proof of failure.
+		return nil
+	}
+	m := lanEnableValRe.FindStringSubmatch(out)
+	if m == nil {
+		return nil
+	}
+	if m[1] != "1" {
+		return fmt.Errorf("TelnetCfg read-back shows Lan_Enable=%q after 'DB set' and 'DB save': this firmware silently rejected 'sendcmd set TelnetCfg' (observed on China Unicom customized cspd firmware); refusing to report false success or reboot. See contrib/unicom-telnet-persist/ for a config-container method", m[1])
+	}
 	return nil
 }
 
